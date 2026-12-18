@@ -534,7 +534,7 @@ it("serves a durable excerpt first and recovers once from a public HTML response
   } finally { offline.close(); }
 });
 
-it("routes a known 403 card directly to one visible navigation, respecting cooldowns and current eligibility", async () => {
+it("routes a known 403 card directly to one user-selected navigation, respecting cooldowns and current eligibility", async () => {
   vi.useFakeTimers();
   const f = fixture();
   try {
@@ -611,7 +611,7 @@ it("imports only a complete matching public page and preserves the committed doc
   try {
     const entry = await rejectedExcerpt(f);
     id = entry.id;
-    const version = (await f.library.visibleOriginalVersion(entry))!;
+    const version = (await f.library.inlineOriginalVersion(entry))!;
     const signal = new AbortController().signal;
     const html = "<article>" + body + "<script>badScript()</script></article>";
     for (const page of [
@@ -619,12 +619,12 @@ it("imports only a complete matching public page and preserves the committed doc
       { url: entry.url, html: "<p>Denied</p>" },
       { url: entry.url, html: "<article>" + body + '<p><a href="' + entry.url + '">[...]</a></p></article>' }
     ]) {
-      await expect(f.library.saveVisibleOriginal(entry, version, page, signal)).rejects.toThrow();
+      await expect(f.library.saveInlineOriginal(entry, version, page, signal)).rejects.toThrow();
       expect(f.db.articles.read(id)?.contentMode).toBe("feed_excerpt");
     }
-    const saved = await f.library.saveVisibleOriginal(entry, version, { url: entry.url, html }, signal);
+    const saved = await f.library.saveInlineOriginal(entry, version, { url: entry.url, html }, signal);
     expect(saved.document).toBeDefined();
-    expect(await f.library.visibleOriginalVersion(entry)).toBeUndefined();
+    expect(await f.library.inlineOriginalVersion(entry)).toBeUndefined();
     expect(f.http.getText).not.toHaveBeenCalled();
     expect((f.db as any).db.prepare("SELECT state,failure FROM article_acquisitions").get()).toEqual({state:"done",failure:null});
     expect(f.db.articles.ownsImage(id, "https://example.com/two.png")).toBe(true);
@@ -645,18 +645,18 @@ it("supports a 403 card without a document only for explicit saving and rejects 
     const raw = (f.db as any).db;
     raw.prepare("DELETE FROM article_documents WHERE entry_id=?").run(entry.id);
     expect(f.db.articles.excerptRecoveryVersion(entry)).toBeUndefined();
-    const version = await f.library.visibleOriginalVersion(entry);
+    const version = await f.library.inlineOriginalVersion(entry);
     expect(version).toBeTruthy();
     const card = { ...entry, summary: "Opening paragraph provided in the local RSS card." };
     expect((await f.library.read(card, f.source)).contentMode).toBe("feed_summary");
     expect(f.http.getText).not.toHaveBeenCalled();
     const page = { url: entry.url, html: "<article>" + body + "</article>" };
     const signal = new AbortController().signal;
-    const save = () => f.library.saveVisibleOriginal(entry, version!, page, signal);
+    const save = () => f.library.saveInlineOriginal(entry, version!, page, signal);
     const other = await rejectedExcerpt(f, "challenge", "access_challenge");
-    expect(await f.library.visibleOriginalVersion(other)).toBeUndefined();
+    expect(await f.library.inlineOriginalVersion(other)).toBeUndefined();
     const blocked = await rejectedExcerpt(f, "login", "http_401");
-    expect(await f.library.visibleOriginalVersion(blocked)).toBeUndefined();
+    expect(await f.library.inlineOriginalVersion(blocked)).toBeUndefined();
     raw.prepare("UPDATE sources SET updated_at=updated_at+1 WHERE id=?").run(entry.sourceId);
     await expect(save()).rejects.toThrow("本地文章已变化");
     expect(f.db.articles.read(entry.id)).toBeUndefined();

@@ -1,17 +1,18 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { ReaderArticle } from "../shared/types";
 import type { OriginalPageBounds } from "../shared/ipc";
 
-export function InlineOriginal({ entryId, url, onClose, onSaved }: {
-  entryId: string; url: string; onClose(): void; onSaved(article: ReaderArticle): void;
+export function InlineOriginal({ entryId, url, interactive, onInteraction, onClose, onSaved }: {
+  entryId: string; url: string; interactive: boolean; onInteraction(): void; onClose(error?: string): void; onSaved(article: ReaderArticle): void;
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   const request = useRef<string | undefined>(undefined);
+  const interaction = useRef(onInteraction);
+  interaction.current = onInteraction;
   const saved = useRef(onSaved);
   saved.current = onSaved;
-  const [error, setError] = useState("");
   useLayoutEffect(() => {
     const host = surface.current!;
     const id = request.current = crypto.randomUUID();
@@ -29,7 +30,7 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
       previous = next;
       if (!opened) return;
       void window.reader.originalPage("position", entryId, id, next).catch(() => {
-        if (request.current === id) setError("原网页位置更新失败，请返回后重开。");
+        if (request.current === id) close.current("原网页位置更新失败，已保留本地内容。");
       });
     };
     // A superseded mount (including StrictMode's effect replay) must not
@@ -40,10 +41,11 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
       opened = true;
       void window.reader.originalPage("open", entryId, id, previous).then(article => {
         if (request.current !== id) return;
-        if (article?.entryId === entryId) saved.current(article);
-        else setError("未能取得完整正文，已保留本地内容。");
+        if (article === "interaction") interaction.current();
+        else if (article?.entryId === entryId) saved.current(article);
+        else close.current("未能取得完整正文，已保留本地内容。");
       }).catch(() => {
-        if (request.current === id) setError("原网页无法打开，已保留本地内容。");
+        if (request.current === id) close.current("原网页无法打开，已保留本地内容。");
       });
     });
     const resize = new ResizeObserver(update);
@@ -63,12 +65,11 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
     };
   }, [entryId]);
 
-  return <section className="inline-original" aria-label="隔离原网页">
+  return <section className="inline-original" aria-label="隔离原网页" aria-hidden={!interactive} inert={!interactive}>
     <div className="inline-original-actions">
-      <button type="button" className="action-button" onClick={onClose}>返回阅读器</button>
+      <button type="button" className="action-button" onClick={() => onClose()}>返回阅读器</button>
       <span title={url}>{new URL(url).hostname}</span>
     </div>
-    {error && <div role="status" className="inline-original-error">{error}</div>}
     <div ref={surface} className="inline-original-surface" />
   </section>;
 }

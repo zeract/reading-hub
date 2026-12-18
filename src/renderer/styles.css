@@ -254,11 +254,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .reader-workspace { position: relative; min-height: 0; overflow: hidden; }
 .reader-workspace > .reader-scroll { height: 100%; }
 .inline-original { height: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--paper-bright); }
+.inline-original[aria-hidden="true"] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .inline-original-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .inline-original-actions span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink-soft); }
 .inline-original-actions button { flex-shrink: 0; }
 .inline-original-surface { flex: 1; min-height: 0; }
-.inline-original-error { padding: 8px 12px; color: var(--danger); }
 .reader-scroll { min-height: 0; padding: clamp(28px,3vw,44px) clamp(24px,4.5vw,72px) clamp(72px,9vw,112px); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; scrollbar-gutter: stable; container-type: inline-size; }
 .reader-article { width: min(100%,36em); margin: 0 auto; color: var(--ink-soft); font-size: calc(var(--reader-base-size) * var(--reader-font-scale)); }
 .reader-article > header { margin: 0 0 25px; padding-bottom: 17px; border-bottom: 1px solid var(--line); }

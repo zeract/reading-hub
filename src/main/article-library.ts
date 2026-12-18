@@ -87,7 +87,7 @@ export class ArticleLibrary {
       }
       // An already denied RSS card can open offline without another fetch.
       const summary = !options?.refresh && createFeedSummaryArticle(entry, source);
-      if (summary && await this.visibleOriginalVersion(entry)) {
+      if (summary && await this.inlineOriginalVersion(entry)) {
         throwIfAborted(signal);
         return this.reader.restoreSavedArticle(entry, summary, signal);
       }
@@ -100,17 +100,17 @@ export class ArticleLibrary {
     });
   }
 
-  async visibleOriginalVersion(entry: Entry) {
+  async inlineOriginalVersion(entry: Entry) {
     try { if (assertPublicUrl(entry.url).protocol !== "https:") return; }
     catch { return; }
     const { id, sourceId, createdAt, url } = entry;
     return this.storage.call("excerptRecoveryVersion", { id, sourceId, createdAt, url }, true);
   }
 
-  saveVisibleOriginal(entry: Entry, version: string, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {
+  saveInlineOriginal(entry: Entry, version: string, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {
     return this.work(signal, async active => {
       const { id, sourceId, createdAt, url } = entry;
-      const article = await this.trackRead(() => this.reader.importVisibleOriginal(entry, page, active));
+      const article = await this.trackRead(() => this.reader.importInlineOriginal(entry, page, active));
       throwIfAborted(active);
       if (!await this.storage.call("saveRecoveredOriginal", { id, sourceId, createdAt, url }, version, article, true)) {
         throw new Error("本地文章已变化，请重新打开文章。");
@@ -135,7 +135,7 @@ export class ArticleLibrary {
       if (state === "failed") return "failed" as const;
       if (state === "pending" || state === "running") {
         if (this.worker) await awaitWithAbort(done, signal);
-        if (await this.visibleOriginalVersion(entry)) return "manual" as const;
+        if (await this.inlineOriginalVersion(entry)) return "manual" as const;
       } else if (state !== "done") return;
       const saved = await this.storage.call("read", id);
       throwIfAborted(signal);
@@ -155,10 +155,10 @@ export class ArticleLibrary {
       const { id, sourceId, createdAt, url } = entry;
       const identity = { id, sourceId, createdAt, url };
       const includeSummary = !!entry.summary;
-      // A card activation for a known refusal goes straight to the visible
+      // A card activation for a known refusal goes straight to the isolated
       // reader. Never send a speculative HTTP request before that navigation.
-      const visible = intent === "open-excerpt";
-      const version = visible ? await this.visibleOriginalVersion(entry)
+      const inline = intent === "open-excerpt";
+      const version = inline ? await this.inlineOriginalVersion(entry)
         : await this.storage.call("excerptRecoveryVersion", identity, includeSummary);
       throwIfAborted(active);
       if (version === undefined) return;
@@ -166,11 +166,11 @@ export class ArticleLibrary {
       const recent = this.recoveryCooldown.get(id);
       if (recent) return recent.denied === version ? "manual" : undefined;
       // A cooled-down origin cannot confirm a new denial for this entry.
-      if (this.recoveryCooldown.get(origin)) return visible ? "manual" : undefined;
+      if (this.recoveryCooldown.get(origin)) return inline ? "manual" : undefined;
       const until = Date.now() + 30 * 60_000;
-      this.recoveryCooldown.set(id, { until, denied: visible ? version : undefined });
+      this.recoveryCooldown.set(id, { until, denied: inline ? version : undefined });
       this.recoveryCooldown.set(origin, { until: Date.now() + 30_000 });
-      if (visible) return "open";
+      if (inline) return "open";
       let article: ReaderArticle;
       try {
         article = await this.trackRead(() => this.reader.readOriginalOnce(entry, active));

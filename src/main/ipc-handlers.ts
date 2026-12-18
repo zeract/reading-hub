@@ -170,7 +170,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
       try {
         const article = readerPresentation(await articles.read(entry, database.getSource(entry.sourceId), { signal, refresh }));
         if (article.contentMode === "feed_excerpt" || article.contentMode === "feed_summary") {
-          article.canBrowseOriginal = Boolean(await articles.visibleOriginalVersion(entry));
+          article.canBrowseOriginal = Boolean(await articles.inlineOriginalVersion(entry));
         }
         return { kind: "article" as const, article };
       } catch (error) {

@@ -75,24 +75,29 @@ describe("successful reading lifecycle", () => {
 
   it("returns to the reader automatically when opening succeeds and keeps local content after a refusal", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-    const originalPage = vi.fn(async (_action: string): Promise<ReaderArticle | undefined> => undefined);
+    const originalPage = vi.fn(async (_action: string): Promise<ReaderArticle | "interaction" | undefined> => undefined);
     Object.assign(window.reader, { originalPage });
     read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_excerpt",
       canBrowseOriginal: true, contentHtml: "<p>Retained opening</p>" } });
     await render();
     const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
     await click(".reader-content-notice button");
-    expect(originalPage).toHaveBeenCalledTimes(1);
+    expect(originalPage.mock.calls.map(args => args[0])).toEqual(["open", "close"]);
     expect(originalPage).toHaveBeenCalledWith("open", card.id, expect.any(String), expect.any(Object));
+    expect(container.querySelector(".inline-original")).toBeNull();
+    expect(container.textContent).toContain("已保留本地内容");
+    expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(false);
+    originalPage.mockResolvedValueOnce("interaction");
+    await click(".reader-content-notice button");
+    expect(container.querySelector(".inline-original")?.getAttribute("aria-hidden")).toBe("false");
     expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(true);
     expect(container.querySelector(".inline-original .primary-action")).toBeNull();
-    expect(container.textContent).toContain("已保留本地内容");
     await click(".inline-original .action-button");
     expect(container.textContent).toContain("Retained opening");
     expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(false);
     originalPage.mockResolvedValueOnce(article);
     await click(".reader-content-notice button");
-    expect(originalPage.mock.calls.map(args => args[0])).toEqual(["open", "close", "open", "close"]);
+    expect(originalPage.mock.calls.map(args => args[0])).toEqual(["open", "close", "open", "close", "open", "close"]);
     expect(container.textContent).toContain("Loaded article content");
     expect(container.querySelector(".inline-original")).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
@@ -138,6 +143,25 @@ describe("successful reading lifecycle", () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect(originalPage).not.toHaveBeenCalled();
     expect(container.querySelector(".reader-content-notice")).not.toBeNull();
+  });
+
+  it("keeps the excerpt visible until a direct import succeeds, without showing web controls", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    let finish!: (article: ReaderArticle) => void;
+    const originalPage = vi.fn(async (action: string) => action === "open" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
+    Object.assign(window.reader, { originalPage });
+    read.mockResolvedValueOnce({kind:"article", article:{...article, contentMode:"feed_excerpt", savedAt:1,
+      canBrowseOriginal:true, contentHtml:"<p>Retained excerpt</p>"}}).mockResolvedValueOnce({kind:"open-original"});
+    await render();
+    expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(false);
+    expect(container.querySelector(".article-body")?.textContent).toContain("Retained excerpt");
+    expect(container.querySelector(".inline-original")?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.querySelector(".inline-original")?.hasAttribute("inert")).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>(".reader-content-notice button")?.disabled).toBe(true);
+    await act(async () => finish(article));
+    expect(container.querySelector(".inline-original")).toBeNull();
+    expect(container.querySelector(".article-body")?.textContent).toContain("Loaded article content");
+    expect(originalPage.mock.calls.map(args => args[0])).toEqual(["open","close"]);
   });
 
   it("closes the isolated page on selection change and ignores a late save", async () => {

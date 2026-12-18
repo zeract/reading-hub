@@ -1,21 +1,21 @@
 import { BrowserWindow, WebContentsView, type WebContents } from "electron";
 import { assertPublicUrl } from "../shared/url";
 import { readerPresentation } from "../shared/reader-presentation";
-import type { Entry, ReaderArticle } from "../shared/types";
-import type { OriginalPageBounds } from "../shared/ipc";
+import type { Entry } from "../shared/types";
+import type { OriginalPageBounds, OriginalPageResult } from "../shared/ipc";
 import { observeAccessChallenges } from "./access-challenge";
 import type { ArticleLibrary } from "./article-library";
 import { awaitWithAbort, combineAbortSignals, delayWithAbort, throwIfAborted, withRequestTimeout } from "./cancellation";
 import { guardMainFrameNavigation } from "./navigation-policy";
 import { configureChromiumSession } from "./network";
 import { RenderSessionPool } from "./render-session-pool";
-import { observeRenderedPage } from "./rendered-document";
+import { observeRenderedPage, RenderedPageInteractionError } from "./rendered-document";
 import type { RobotsPolicy } from "./robots";
 
 type Panel = {
   id: string; entry: Entry; owner: WebContents; parent: BrowserWindow;
   bounds: OriginalPageBounds; close(): void;
-  view?: WebContentsView; cancelImport(): void;
+  view?: WebContentsView; attached: boolean; cancelImport(): void;
 };
 
 export function originalBounds(value: unknown): OriginalPageBounds {
@@ -36,13 +36,14 @@ function position(panel: Panel) {
   const h = Math.min(height - y, Math.floor(r.height * scale));
   const visible = y >= 40 && w > 0 && h > 0;
   if (!visible) panel.cancelImport();
-  panel.view.setVisible(visible);
+  panel.view.setVisible(visible && panel.attached);
   if (visible) panel.view.setBounds({ x, y, width: w, height: h });
+  return visible;
 }
 
 /** Navigate exactly once on the user's behalf. Observe only the main frame.
  * Never inspect a denied document or initiate a follow-up navigation. */
-async function loadVisibleArticle(contents: WebContents, url: string, signal: AbortSignal) {
+async function loadSelectedArticle(contents: WebContents, url: string, signal: AbortSignal) {
   const timeout = withRequestTimeout(signal, 25_000, "原网页打开超时。");
   let committed = false;
   let eligible = false;
@@ -69,14 +70,14 @@ async function loadVisibleArticle(contents: WebContents, url: string, signal: Ab
   }
 }
 
-/** Visible, user-opened browser surface. No user profile or preload. */
+/** One user-selected navigation. Attach the surface only for an explicit interaction. */
 export class InlineOriginalPages {
   private readonly sessions = new RenderSessionPool(1, 1);
   private current?: Panel;
 
   constructor(private readonly articles: ArticleLibrary, private readonly robots: RobotsPolicy) {}
 
-  async open(owner: WebContents, id: string, entry: Entry, bounds: OriginalPageBounds): Promise<ReaderArticle | undefined> {
+  async open(owner: WebContents, id: string, entry: Entry, bounds: OriginalPageBounds): Promise<OriginalPageResult> {
     const parent = BrowserWindow.fromWebContents(owner);
     if (!parent || parent.webContents !== owner || parent.isDestroyed()) throw new Error("阅读窗口已关闭。");
     const target = assertPublicUrl(entry.url);
@@ -95,16 +96,16 @@ export class InlineOriginalPages {
       owner.removeListener("render-process-gone", close);
       owner.removeListener("destroyed", close);
       owner.removeListener("did-start-navigation", close);
-      if (panel.view && !parent.isDestroyed()) parent.contentView.removeChildView(panel.view);
+      if (panel.attached && panel.view && !parent.isDestroyed()) parent.contentView.removeChildView(panel.view);
       dispose?.();
     };
-    const panel: Panel = { id, owner, entry, parent, bounds, close, cancelImport: () => importController.abort() };
+    const panel: Panel = { id, owner, entry, parent, bounds, close, attached: false, cancelImport: () => importController.abort() };
     this.current = panel;
     owner.once("render-process-gone", close);
     owner.once("destroyed", close);
     owner.once("did-start-navigation", close);
     try {
-      const version = await this.articles.visibleOriginalVersion(entry);
+      const version = await this.articles.inlineOriginalVersion(entry);
       throwIfAborted(signal);
       if (!version) throw new Error("文章状态已更新，请重新打开文章。");
       await this.robots.assertAllowed(url, { signal });
@@ -153,9 +154,9 @@ export class InlineOriginalPages {
       contents.on("will-attach-webview", event => event.preventDefault());
       contents.on("will-prevent-unload", event => event.preventDefault());
       guardMainFrameNavigation(contents, target => target === url);
-      parent.contentView.addChildView(view);
-      position(panel);
-      if (!view.getVisible() || !parent.isVisible()) throw new Error("请在可见的阅读窗口打开原网页。");
+      // Keep the local reader in place throughout navigation and conversion.
+      // A resize may update layout, but can never attach a pending page.
+      if (!position(panel) || !parent.isVisible() || parent.isMinimized()) throw new Error("请在可见的阅读窗口打开原网页。");
 
       const capture = observeRenderedPage(contents);
       const lifetime = combineAbortSignals(signal, importController.signal);
@@ -163,7 +164,7 @@ export class InlineOriginalPages {
       parent.once("hide", panel.cancelImport);
       parent.once("minimize", panel.cancelImport);
       try {
-        await loadVisibleArticle(contents, url, active);
+        await loadSelectedArticle(contents, url, active);
         throwIfAborted(active);
         // Any subsequent navigation invalidates the document, including
         // during conversion. Do not let a late result replace another page.
@@ -172,20 +173,29 @@ export class InlineOriginalPages {
         await delayWithAbort(800, active);
         await this.robots.assertAllowed(url, { signal: active });
         throwIfAborted(active);
-        if (!view.getVisible() || !parent.isVisible() || contents.isDestroyed() ||
-            contents.isLoadingMainFrame() || contents.getURL() !== url) return;
-        const page = await capture.read({ signal: active, requireArticlePage: true });
+        const current = () => !active.aborted && this.current === panel && !parent.isDestroyed() &&
+          parent.isVisible() && !parent.isMinimized() && !contents.isDestroyed() &&
+          !contents.isLoadingMainFrame() && contents.getURL() === url;
+        if (!current()) return;
+        let page;
+        try {
+          page = await capture.read({ signal: active, requireArticlePage: true, detectInteraction: true });
+        } catch (error) {
+          if (!(error instanceof RenderedPageInteractionError) || !current()) throw error;
+          // No second load and no capture of an interactive document.
+          parent.contentView.addChildView(view);
+          panel.attached = true;
+          if (!position(panel)) { close(); return; }
+          return "interaction";
+        }
+        if (!current() || page.url !== url) return;
+        const article = await this.articles.saveInlineOriginal(entry, version, page, active);
         throwIfAborted(active);
-        if (page.url !== url) return;
-        const article = await this.articles.saveVisibleOriginal(entry, version, page, active);
-        throwIfAborted(active);
-        close();
         return readerPresentation(article);
       } catch {
-        // The site can still be read in place if it cannot be imported.
-        if (!signal.aborted && !contents.isDestroyed() && !contents.getURL()) close();
         return;
       } finally {
+        if (!panel.attached) close();
         contents.removeListener("did-start-navigation", panel.cancelImport);
         contents.removeListener("did-navigate-in-page", panel.cancelImport);
         parent.removeListener("hide", panel.cancelImport);

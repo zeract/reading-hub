@@ -56,6 +56,8 @@ async function run() {
       if (view && view.webContents.getURL() === url && !view.webContents.isLoadingMainFrame()) {
         assert.equal(view.webContents.getTitle(), "undefined/undefined");
         assert.deepEqual(view.getBounds(), bounds);
+        assert.equal(view.getVisible(), false);
+        assert.equal(parent.contentView.children.length, 0);
         assert.equal(db.articles.read(id).contentMode, "feed_excerpt");
         return { contents: view.webContents, pending };
       }
@@ -79,7 +81,23 @@ async function run() {
     status = 200;
     const complete = html;
     html = html.replace("<article>", '<input type="password"><article>');
-    assert.equal(await (await open("login")).pending, undefined);
+    for (const [token, content] of [
+      ["login", html],
+      ["dialog", complete.replace("<article>", '<div role="dialog" aria-modal="true"><button>Confirm</button></div><article>')]
+    ]) {
+      html = content;
+      const page = await open(token);
+      assert.equal(await page.pending, "interaction");
+      assert.equal(parent.contentView.children.length, 1);
+      assert.equal(parent.contentView.children[0].webContents, page.contents);
+      assert.ok(parent.contentView.children[0].getVisible());
+      assert.equal(db.articles.hasOriginal(id), false);
+      pages.action(owner, token, id, "close");
+      assert.equal(parent.contentView.children.length, 0);
+    }
+    html = complete.replace("<article>", '<input type="password" hidden><article>');
+    assert.equal(await (await open("hidden-form")).pending, undefined);
+    assert.equal(pages.current, undefined);
     html = complete;
     const changed = await open("changed");
     await changed.contents.executeJavaScript("history.pushState(null, '', '/other')");
@@ -97,11 +115,11 @@ async function run() {
     assert.equal(db.articles.hasOriginal(id), false);
 
     // Invalidate the captured document while conversion is still pending.
-    const convert = reader.importVisibleOriginal.bind(reader);
+    const convert = reader.importInlineOriginal.bind(reader);
     let started, release;
     const converting = new Promise(resolve => { started = resolve; });
     const gate = new Promise(resolve => { release = resolve; });
-    reader.importVisibleOriginal = async (...args) => {
+    reader.importInlineOriginal = async (...args) => {
       const converted = await convert(...args);
       started();
       await gate;
@@ -113,9 +131,13 @@ async function run() {
     release();
     assert.equal(await stale.pending, undefined);
     assert.equal(db.articles.hasOriginal(id), false);
-    reader.importVisibleOriginal = convert;
+    reader.importInlineOriginal = convert;
 
+    html = complete.replace("<article>", '<div role="dialog" aria-modal="true" hidden><button>Hidden</button></div><article>');
     const final = await open("public");
+    pages.action(owner, "public", id, "position", { ...bounds, width: 460 });
+    assert.equal(pages.current.view.getVisible(), false);
+    assert.equal(parent.contentView.children.length, 0);
     pages.action(owner, "stale", id, "close");
     pages.action(final.contents, "public", id, "close");
     pages.action(owner, "public", "wrong-entry", "close");

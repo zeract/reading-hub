@@ -92,9 +92,10 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
 }) {
   const rewrite = useArticleRewrite(entry.id);
   const rewriteVisible = rewrite.visible;
-  const [browsingEntry, setBrowsingEntry] = useState<string>();
-  const browsing = browsingEntry === entry.id && !rewriteVisible;
-  useEffect(() => { setBrowsingEntry(undefined); }, [entry.id]);
+  const [originalPage, setOriginalPage] = useState<{entryId: string; interactive: boolean}>();
+  const opening = originalPage?.entryId === entry.id && !rewriteVisible;
+  const browsing = opening && originalPage.interactive;
+  useEffect(() => { setOriginalPage(undefined); }, [entry.id]);
   const [article, setArticle] = useState<ReaderArticle>();
   const originalVariant=useRef<ReaderLanguageVariant|undefined>(undefined);
   const suspendedOriginal=useRef<{entryId:string;variant?:ReaderLanguageVariant}|undefined>(undefined);
@@ -128,7 +129,12 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   const renderedEntryId = useRef(entry.id);
   const loadedEntryId = useRef<string | undefined>(undefined);
   const checkedExcerpt = useRef(false);
-  const [checkingOriginal, setCheckingOriginal] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const checkingOriginal = checking || opening;
+  // A user interacting with the excerpt keeps it. Never swap underneath
+  // a selection, preview, language change or conversation.
+  const readingLocal = Boolean(textSelection || imagePreview || languageSwitching || assistantState !== "closed");
+  useEffect(() => { if (readingLocal) setOriginalPage(undefined); }, [readingLocal]);
   const autoReadEntryId = useRef<string | undefined>(undefined);
 
   // The request hook invalidates old results during render, before effect
@@ -188,23 +194,23 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     if (browsing || rewriteVisible || assistantState !== "closed" || textSelection || imagePreview || (!excerpt && !summary)) return;
     const openOriginal = Boolean(article.canBrowseOriginal);
     const request = beginArticleRequest();
-    setCheckingOriginal(true);
+    setChecking(true);
     void window.reader.readEntry(entry.id, request.id, openOriginal ? "open-excerpt" : "recover-excerpt").then(result => {
       if (!request.isCurrent()) return;
       if (result.kind === "article" && result.article.entryId === entry.id) {
         setArticle(readerPresentation(result.article));
       } else if (result.kind === "open-original" && openOriginal) {
-        if (!document.hidden && !document.querySelector("dialog[open]")) setBrowsingEntry(entry.id);
+        if (!document.hidden && !document.querySelector("dialog[open]")) setOriginalPage({ entryId: entry.id, interactive: false });
       } else if (result.kind === "unchanged") {
         setArticle({ ...article, canBrowseOriginal: result.canBrowseOriginal });
       }
     }).catch(() => {
       if (request.isCurrent()) setLanguageSwitchError("未能更新原页，已保留本地内容。");
     }).finally(() => {
-      if (request.isCurrent()) setCheckingOriginal(false);
+      if (request.isCurrent()) setChecking(false);
       request.finish();
     });
-    return () => { request.cancel(); setCheckingOriginal(false); };
+    return () => { request.cancel(); setChecking(false); };
   }, [article, entry.id, consumeOpen, beginArticleRequest, browsing, rewriteVisible, assistantState, textSelection, imagePreview]);
 
   // Only a successfully committed article counts as reading. Failed extraction
@@ -402,7 +408,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     <header className="reader-toolbar">
       <RewriteVersion state={rewrite} onSelect={(visible)=>{
       if (visible === rewriteVisible) return;
-      setBrowsingEntry(undefined);resetDocumentInteractions();rewrite.setVisible(visible);
+      setOriginalPage(undefined);resetDocumentInteractions();rewrite.setVisible(visible);
       readerWorkspaceElement.current?.querySelector(".reader-scroll")?.scrollTo?.({top:0});
     }}/>
       <div className="reader-toolbar-center">
@@ -435,11 +441,13 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     <ReaderPreferenceStatus />
     </div>
     <div ref={readerWorkspaceElement} className={`reader-workspace ${assistantVisible && aiArticle ? "reader-workspace--assistant" : ""}`}>
-      {browsing && <InlineOriginal key={entry.id} entryId={entry.id} url={entry.url}
-        onClose={() => setBrowsingEntry(undefined)}
+      {opening && !readingLocal && <InlineOriginal key={entry.id} entryId={entry.id} url={entry.url}
+        interactive={browsing}
+        onInteraction={() => setOriginalPage({entryId: entry.id, interactive: true})}
+        onClose={message => { setOriginalPage(undefined); setLanguageSwitchError(message); }}
         onSaved={original => {
           if (renderedEntryId.current !== original.entryId) return;
-          setBrowsingEntry(undefined);
+          setOriginalPage(undefined);
           setArticle(readerPresentation(original));
           readerWorkspaceElement.current?.querySelector(".reader-scroll")?.scrollTo?.({top:0});
         }}/>}
@@ -450,10 +458,11 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
         <RewrittenArticle state={rewrite} bodyRef={articleBodyElement} bodyProps={{onErrorCapture:handleContentError,onClick:handleContentClick,onKeyDown:handleContentKeyDown,onKeyUp:captureArticleSelection,onMouseUp:captureArticleSelection}}/>
         {!rewriteVisible && !loading && article && <article key={documentId} className="reader-article" hidden={rewriteVisible} onErrorCapture={handleContentError}>
           <header><p className="eyebrow">{source?.title || "已保存内容"}</p><h1>{article.title}</h1>{(article.author || date) && <p className="reader-byline">{article.author}{article.author && date ? " · " : ""}{date}</p>}</header>
-          {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。{checkingOriginal ? "" : article.canBrowseOriginal ? "点击「重新读取原页」可在这里打开网页。" : "可使用右上角 ↗ 查看原页。"}</span><button type="button" className="action-button" disabled={checkingOriginal} onClick={() => {
+          {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。{checkingOriginal ? "" : article.canBrowseOriginal ? "可重新读取原页。" : "可使用右上角 ↗ 查看原页。"}</span><button type="button" className="action-button" disabled={checkingOriginal} onClick={() => {
             if (!article.canBrowseOriginal) return void loadArticle(true);
             resetDocumentInteractions();
-            setBrowsingEntry(entry.id);
+            setLanguageSwitchError(undefined);
+            setOriginalPage({ entryId: entry.id, interactive: false });
           }}>{checkingOriginal ? "正在读取原页…" : "重新读取原页"}</button></aside>}
           {article.contentMode === "source_summary" && <aside className="reader-content-notice" role="note">正在显示知乎关注动态中已收集的内容摘要。该原页当前拒绝应用内读取；请使用右上角 ↗ 查看完整原文。</aside>}
           <div>

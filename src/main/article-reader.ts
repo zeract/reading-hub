@@ -85,7 +85,7 @@ export class ArticleReader {
   }
 
   /** User-selected, already loaded public document. Never refetch the URL. */
-  async importVisibleOriginal(entry: Entry, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {
+  async importInlineOriginal(entry: Entry, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {
     throwIfAborted(signal);
     if (page.url !== assertPublicUrl(entry.url).href || Buffer.byteLength(page.html) > 8_000_000) throw new ArticleContentUnavailableError();
     assertAnswerNavigation(entry.url, page.url);

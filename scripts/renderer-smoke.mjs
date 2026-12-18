@@ -271,7 +271,7 @@ const channels = [
   ["entry:cancel-read", (_event, requestId) => { cancelledReads.add(requestId); }],
   ["entry:original-page", (_event, action, id, token) => {
     inlineActions.push({ action, id, token });
-    if (action === "open") return new Promise(resolve => { finishInlinePage = () => resolve(readableFixture(id)); });
+    if (action === "open") return new Promise(resolve => { finishInlinePage = (interactive = false) => resolve(interactive ? "interaction" : readableFixture(id)); });
   }],
   ["entry:read-content", (_event, id, requestId, refresh) => {
     contentReadRequests++;
@@ -498,22 +498,13 @@ async function runChecks() {
   await evaluate("document.querySelector('[aria-label=\"在应用内阅读：Readable fixture\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && Boolean(document.querySelector('.entry-card.read'))");
 
-  await waitFor(window, "Boolean(document.querySelector('.inline-original-actions .action-button'))");
+  const pendingOriginal = "document.querySelector('.inline-original')?.getAttribute('aria-hidden') === 'true' && !document.querySelector('.reader-scroll')?.hidden && document.querySelector('.reader-content-notice button')?.disabled";
+  await waitFor(window, pendingOriginal);
+  assert(await evaluate("getComputedStyle(document.querySelector('.inline-original')).visibility === 'hidden' && document.querySelector('.article-body').innerText.includes('Feed supplied body')"), "Pending original must not cover the local article.");
   assert(excerptChecks === 1 && inlineActions.filter(item => item.action === "open").length === 1,
     "Selecting the card alone must open the isolated original exactly once.");
-  await evaluate("document.querySelector('.inline-original-actions .action-button').click()");
-  await waitFor(window, "Boolean(document.querySelector('.reader-content-notice button:not(:disabled)'))");
-  assert(inlineActions.at(-1)?.action === "close", "Returning should close the native page and keep the excerpt.");
-  inlineActions.length = 0;
-  const fallbackReadCount = contentReadRequests;
-  for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
-    await setViewport(width, height, scale);
-    const recovery = await evaluate("(() => { const notice = document.querySelector('.reader-content-notice'); const button = notice?.querySelector('button'); if (!notice || !button) return {}; button.focus(); const n=notice.getBoundingClientRect(), b=button.getBoundingClientRect(); return { label: notice.textContent.includes('正在显示订阅 Feed 提供的节选'), focused: document.activeElement===button, left:b.left-n.left, right:n.right-b.right, bottom:n.bottom-b.bottom }; })()");
-    assert(recovery.label && recovery.focused && recovery.left>=-1 && recovery.right>=-1 && recovery.bottom>=-1, `Feed recovery must be keyboard-accessible and fit the notice: ${JSON.stringify(recovery)}`);
-  }
-  assert(contentReadRequests === fallbackReadCount, "Feed fallback must not start an automatic retry loop.");
-  await evaluate("document.querySelector('.reader-content-notice button').click()");
-  await waitFor(window, "Boolean(document.querySelector('.inline-original-actions .action-button'))");
+  finishInlinePage(true);
+  await waitFor(window, "document.querySelector('.inline-original')?.getAttribute('aria-hidden') === 'false'");
   for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
     await setViewport(width, height, scale);
     const fits = await evaluate(`(() => {
@@ -527,6 +518,19 @@ async function runChecks() {
   }
   assert(inlineActions[0]?.action === "open", "Only an explicit request may open the page.");
   assert(await evaluate("document.querySelectorAll('.inline-original button').length === 1 && !document.querySelector('.inline-original .primary-action')"), "Only the return button should remain.");
+  await evaluate("document.querySelector('.inline-original-actions .action-button').click()");
+  await waitFor(window, "Boolean(document.querySelector('.reader-content-notice button:not(:disabled)'))");
+  assert(inlineActions.at(-1)?.action === "close", "Returning should close the native page and keep the excerpt.");
+  inlineActions.length = 0;
+  const fallbackReadCount = contentReadRequests;
+  for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
+    await setViewport(width, height, scale);
+    const recovery = await evaluate("(() => { const notice = document.querySelector('.reader-content-notice'); const button = notice?.querySelector('button'); if (!notice || !button) return {}; button.focus(); const n=notice.getBoundingClientRect(), b=button.getBoundingClientRect(); return { label: notice.textContent.includes('正在显示订阅 Feed 提供的节选'), focused: document.activeElement===button, left:b.left-n.left, right:n.right-b.right, bottom:n.bottom-b.bottom }; })()");
+    assert(recovery.label && recovery.focused && recovery.left>=-1 && recovery.right>=-1 && recovery.bottom>=-1, `Feed recovery must be keyboard-accessible and fit the notice: ${JSON.stringify(recovery)}`);
+  }
+  assert(contentReadRequests === fallbackReadCount, "Feed fallback must not start an automatic retry loop.");
+  await evaluate("document.querySelector('.reader-content-notice button').click()");
+  await waitFor(window, pendingOriginal);
   finishInlinePage();
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && !document.querySelector('.reader-content-notice')");
   assert(contentReadRequests === fallbackReadCount && inlineActions.filter(item => item.action === "open").length === 1, "Opening the document must suffice for import.");

@@ -15,6 +15,8 @@ export interface PageRenderOptions {
   maxBytes?: number;
   /** Replacing local content requires a full HTML document. */
   requireArticlePage?: boolean;
+  /** A user-selected tab can be presented in place when it needs input. */
+  detectInteraction?: boolean;
 }
 
 export interface RenderedPage {
@@ -22,6 +24,9 @@ export interface RenderedPage {
   url: string;
   html: string;
 }
+
+/** Signals an actionable page without transferring form contents to the host. */
+export class RenderedPageInteractionError extends Error {}
 
 export class RenderedPageTooLargeError extends Error {
   constructor(readonly maxBytes: number) {
@@ -86,14 +91,26 @@ export async function readRenderedPage(contents: Pick<WebContents, "executeJavaS
   const request = withRequestTimeout(options?.signal, 5_000, "页面内容读取超时，请重试。");
   try {
     const snapshot: unknown = await awaitWithAbort(contents.executeJavaScriptInIsolatedWorld(DOCUMENT_WORLD_ID, [{ code: `(() => {
-      if (${Boolean(options?.requireArticlePage)} && (
-        !["text/html", "application/xhtml+xml"].includes(document.contentType) ||
-        document.querySelector(${JSON.stringify(CREDENTIAL_INPUTS)})
-      )) return false;
+      if (${Boolean(options?.requireArticlePage)}) {
+        if (!["text/html", "application/xhtml+xml"].includes(document.contentType)) return false;
+        if (!${Boolean(options?.detectInteraction)}) {
+          if (document.querySelector(${JSON.stringify(CREDENTIAL_INPUTS)})) return false;
+        } else {
+          const credentials = document.querySelectorAll(${JSON.stringify(CREDENTIAL_INPUTS)});
+          const actionable = el => !el.disabled && !el.closest('[hidden], [inert], [aria-hidden="true"]')
+            && el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+            && el.getClientRects().length > 0;
+          for (const input of credentials) if (actionable(input)) return "interaction";
+          if (credentials.length) return false;
+          const controls = document.querySelectorAll(':is(dialog:modal, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]) :is(button, input:not([type="hidden"]), [role="button"])');
+          for (const control of controls) if (actionable(control)) return "interaction";
+        }
+      }
       const html = document.documentElement ? document.documentElement.outerHTML : "";
       return new Blob([html]).size <= ${maxBytes} ? { html, url: document.URL } : null;
     })()` }]), request.signal);
     throwIfAborted(request.signal);
+    if (snapshot === "interaction") throw new RenderedPageInteractionError("当前网页需要人工确认。");
     if (snapshot === false) throw new Error("当前网页无法保存为公开正文。");
     if (snapshot === null) throw new RenderedPageTooLargeError(maxBytes);
     if (typeof snapshot !== "object" || !snapshot || Array.isArray(snapshot)

@@ -89,6 +89,7 @@ export type SourceSyncResult = { inserted: number; source: Source };
 export type PendingPreview = Awaited<ReturnType<ReaderApi["previewSource"]>>;
 
 export type OriginalPageBounds = { x: number; y: number; width: number; height: number };
+export type OriginalPageResult = ReaderArticle | "interaction" | undefined;
 export type OriginalPageAction = "open" | "position" | "close";
 
 /** Renderer-safe surface exposed by preload through `window.reader`. */
@@ -121,7 +122,7 @@ export interface ReaderApi {
   /** Opens only a language URL declared by the currently loaded article. */
   readEntryLanguageVariant(id: string, url: string, requestId: string, inlineLanguage?: string): Promise<ReaderLanguageReadResult>;
   cancelEntryRead(requestId: string): Promise<void>;
-  originalPage(action: OriginalPageAction, entryId: string, requestId: string, bounds?: OriginalPageBounds): Promise<ReaderArticle | undefined>;
+  originalPage(action: OriginalPageAction, entryId: string, requestId: string, bounds?: OriginalPageBounds): Promise<OriginalPageResult>;
   openEmbeddedEntry(id: string): Promise<void>;
   loadArticleVideo(id: string, url: string, requestId: string): Promise<{ bytes: Uint8Array; contentType: string }>;
   cancelArticleVideo(requestId: string): Promise<void>;
