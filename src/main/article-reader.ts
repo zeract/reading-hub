@@ -1,6 +1,7 @@
 import {ReaderConversionUnavailableError} from "./reader-conversion-errors";
 import { readerFailureDiagnostic, reportReaderDiagnostic, type ReaderDiagnostic } from "./reader-diagnostics";
 import { AccessChallengeError } from "./access-challenge";
+import { feedDocumentMode } from "./feed-document";
 import {withArticleDocument} from "./article-document";
 import { readerLanguageChoices } from "../shared/reader-languages";
 import { assertAnswerNavigation } from "./zhihu-answer-identity";
@@ -10,7 +11,7 @@ import { assertPublicUrl, canonicalizeUrl, isTrustedLoopbackFeedUrl } from "../s
 import type { Entry, ReaderArticle, ReaderLanguageVariant, Source } from "../shared/types";
 import { discoverFeedUrls, parseFeedForReading } from "./feed";
 import { abortError, awaitWithAbort, throwIfAborted, withRequestTimeout } from "./cancellation";
-import { isHtmlDocumentContentType, PublicHttpClient, type PublicRequestOptions } from "./http";
+import { HttpStatusError, isHtmlDocumentContentType, PublicHttpClient, type PublicRequestOptions } from "./http";
 import { ScientificMathRenderer } from "./mathjax-renderer";
 import type { PageRenderer, RenderedPage } from "./page-renderer";
 import { RenderedPageHttpError } from "./rendered-document";
@@ -18,6 +19,8 @@ import { mergeReaderLanguageVariants, sameCanonicalUrl } from "./reader-language
 import { RobotsDisallowedError } from "./robots";
 import { escapeHtml } from "./reader-html";
 import type { ReaderConverter } from "./reader-conversion";
+
+const MIN_STATIC_ARTICLE_LENGTH = 220;
 
 export class ArticleContentUnavailableError extends Error {
   constructor() {
@@ -74,6 +77,34 @@ export class ArticleReader {
     private readonly converter?: ReaderConverter
   ) {}
 
+  /** A user opening a saved excerpt permits one public HTML read. No renderer
+   * navigation, Feed refetch, or fallback can count as a recovered original. */
+  async readOriginalOnce(entry: Entry, signal: AbortSignal): Promise<ReaderArticle> {
+    const result = await this.readStatic(entry, entry.url, { signal });
+    if (!result || result.textLength < MIN_STATIC_ARTICLE_LENGTH || !result.article.document ||
+      !sameCanonicalUrl(result.article.url, entry.url) || feedDocumentMode(result.article.document, entry.url) === "feed_excerpt") {
+      throw new ArticleContentUnavailableError();
+    }
+    return result.article;
+  }
+
+  private async readStatic(entry: Entry, targetUrl: string, options?: ReaderReadOptions): Promise<ExtractedArticle | undefined> {
+    const response = await this.http.getText(targetUrl, undefined, readerHttpOptions({ maxBytes: 8_000_000, preferHtml: true }, options?.signal));
+    throwIfAborted(options?.signal);
+    // JSON metadata and other declared document formats are not article
+    // HTML, even when their text is long enough to pass extraction scoring.
+    // Keep the existing isolated-browser/Feed fallback for unavailable HTML.
+    if (response.contentType && !isHtmlDocumentContentType(response.contentType)) {
+      reportReaderDiagnostic(options?.onDiagnostic, { stage: "static", reason: "unsupported_content" });
+      throw new ArticleContentUnavailableError();
+    }
+    assertAnswerNavigation(targetUrl, response.url);
+    const staticArticle = await awaitWithAbort(this.extractWithMathFallback(response.text, response.url, entry, options), options?.signal);
+    throwIfAborted(options?.signal);
+    if (!staticArticle) reportReaderDiagnostic(options?.onDiagnostic, { stage: "static", reason: "no_content" });
+    return staticArticle;
+  }
+
   async read(entry: Entry, source?: Source, options?: ReaderReadOptions): Promise<ReaderArticle> {
     const article=await this.readAtUrl(entry, source, entry.url, options, true);
     return article.document?article:withArticleDocument(article);
@@ -115,29 +146,16 @@ export class ArticleReader {
     throwIfAborted(options?.signal);
     if (!usesZhihuSession) {
       try {
-        const response = await this.http.getText(targetUrl, undefined, readerHttpOptions({ maxBytes: 8_000_000, preferHtml: true }, options?.signal));
-        throwIfAborted(options?.signal);
-        // JSON metadata and other declared document formats are not article
-        // HTML, even when their text is long enough to pass extraction scoring.
-        // Keep the existing isolated-browser/Feed fallback for unavailable HTML.
-        if (response.contentType && !isHtmlDocumentContentType(response.contentType)) {
-          reportReaderDiagnostic(options?.onDiagnostic, { stage: "static", reason: "unsupported_content" });
-          throw new ArticleContentUnavailableError();
-        }
-        assertAnswerNavigation(targetUrl, response.url);
-        staticArticle = await awaitWithAbort(this.extractWithMathFallback(response.text, response.url, entry, options), options?.signal);
-        throwIfAborted(options?.signal);
-        if (!staticArticle) reportReaderDiagnostic(options?.onDiagnostic, { stage: "static", reason: "no_content" });
-        if (staticArticle && staticArticle.textLength >= 220) return this.rememberLanguageVariants(entry.id, staticArticle.article, knownLanguageVariants, options?.signal);
+        staticArticle = await this.readStatic(entry, targetUrl, options);
+        if (staticArticle && staticArticle.textLength >= MIN_STATIC_ARTICLE_LENGTH) return this.rememberLanguageVariants(entry.id, staticArticle.article, knownLanguageVariants, options?.signal);
       } catch (error) {
         if (options?.signal?.aborted) throw abortError(options.signal);
         if (!(error instanceof ArticleContentUnavailableError)) reportReaderDiagnostic(options?.onDiagnostic, readerFailureDiagnostic("static", error));
-        if(error instanceof ReaderConversionUnavailableError)throw error;
-        // robots.txt must remain a hard boundary. A feed can nevertheless
-        // already contain an explicitly supplied summary, which is local
-        // subscription data rather than an extraction of the blocked page.
-        // This makes RSSHub/X items readable without trying to fetch X again.
-        if (error instanceof RobotsDisallowedError || error instanceof AccessChallengeError) {
+        if (error instanceof ReaderConversionUnavailableError) throw error;
+        // A denied page can contain active scripts. Do not navigate a second
+        // client to it. The subscription may independently supply content.
+        if (error instanceof RobotsDisallowedError || error instanceof AccessChallengeError
+          || error instanceof HttpStatusError && (error.status === 401 || error.status === 403)) {
           if (!allowFeedFallback) throw error;
           const feedBody = await this.tryFeedBody(entry, source, options);
           if (feedBody) return this.rememberLanguageVariants(entry.id, feedBody, knownLanguageVariants, options?.signal);

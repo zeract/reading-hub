@@ -8,6 +8,7 @@ it("retains one source TeX expression, code and links without rendered duplicate
  const text=rewriteText(article('<p>Inline $x_1^2$.</p><pre><code>a &lt; b</code></pre><a href="/ref">Reference</a>'));
  expect(text.match(/x_1\^2/g)).toHaveLength(1);expect(text).toContain('a < b');expect(text).toContain('https://example.com/ref');expect(text).not.toContain('<span');
 });
+it("blocks incomplete Feed documents before a full rewrite",()=>{expect(()=>rewriteText({...article(""),contentMode:"feed_excerpt"})).toThrow("节选");});
 it("does not rewrite a feed summary as if it were the full article",()=>{expect(()=>rewriteText({...article(""),contentMode:"feed_summary"})).toThrow("摘要");});
 it("does not rewrite a provider-collected summary as if it were the full article",()=>{expect(()=>rewriteText({...article(""),contentMode:"source_summary"})).toThrow("摘要");});
 it("preserves code and display-math blocks while splitting long text without dropping content",()=>{

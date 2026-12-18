@@ -1,3 +1,4 @@
+import { feedDocumentMode } from "./feed-document";
 import { load } from "cheerio";
 import type { Entry, ReaderArticle } from "../shared/types";
 import { articleDocumentFromHtml, withArticleDocument } from "./article-document";
@@ -64,8 +65,9 @@ export async function convertReaderContent(request: ReaderConversionRequest, mat
     const content = load(sanitized.html), textLength = normalText(content.text()).length;
     if (textLength < 24 && !content("img").length)
         return;
+    const document = articleDocumentFromHtml(sanitized.html);
     const article: ReaderArticle = { entryId: entry.id, url: entry.url, title: entry.title, author: entry.author, publishedAt: entry.publishedAt,
         coverImageUrl: selectReaderCover(sanitized.html, safeUrl(entry.imageUrl, url)), renderProfile: effectiveReaderProfile(resolveReaderProfile(entry.url), sanitized.formulaRenderPolicy),
-        contentMode: "feed_body", formulaDiagnostics: sanitized.formulaDiagnostics, document: articleDocumentFromHtml(sanitized.html), contentHtml: sanitized.html };
+        contentMode: feedDocumentMode(document, entry.url), formulaDiagnostics: sanitized.formulaDiagnostics, document, contentHtml: sanitized.html };
     return { article: withArticleDocument(article), textLength };
 }

@@ -3,11 +3,13 @@ import type Database from "better-sqlite3";
 import { load } from "cheerio";
 import { articleDocumentHtml, articleDocumentImageUrls, validArticleDocument } from "../../shared/article-document";
 import { assertPublicUrl } from "../../shared/url";
-import { isReaderSummaryContent, type ReaderArticle } from "../../shared/types";
+import { feedDocumentMode } from "../feed-document";
+import { isFeedDocument, isReaderSummaryContent, type Entry, type ReaderArticle } from "../../shared/types";
 import { acquisitionRetryAt, TRANSIENT_ACQUISITION_FAILURES } from "../article-acquisition-policy";
 import type {ReaderImageResource} from '../../shared/reader-image';
 
 export type MediaRecord = { entry_id: string; url: string; referrer: string; state: string; attempts: number };
+type RecoveryEntry = Pick<Entry, "id" | "sourceId" | "createdAt" | "url">;
 export type AcquisitionRecord = { entry_id: string; state: string; attempts: number };
 const MAX_DOCUMENT_BYTES = 24_000_000;
 const IMAGE_DATA = /^data:(image\/(?:svg\+xml|avif|gif|jpe?g|png|webp|x-icon|vnd\.microsoft\.icon));base64,([A-Za-z0-9+/]*={0,2})$/;
@@ -24,6 +26,8 @@ export class ArticleStore {
     try {
       const article = JSON.parse(row.snapshot_json) as ReaderArticle;
       if (!validArticleDocument(article.document)) throw new Error();
+      // Derive excerpt status from the same tree for legacy and new snapshots.
+      if (isFeedDocument(article.contentMode)) article.contentMode = feedDocumentMode(article.document, article.url);
       return { ...article, entryId, savedAt: row.saved_at, contentHtml: includeHtml ? articleDocumentHtml(article.document) : "" };
     } catch { throw new Error("本地正文格式无法读取，已保留数据；请检查应用版本。"); }
   }
@@ -34,11 +38,11 @@ export class ArticleStore {
     const content = load(articleDocumentHtml(article.document));
     if (!content.text().trim() && !content("img,video,math,svg").length) throw new ArticlePersistenceContentError("正文为空，未替换已有正文。");
     assertPublicUrl(article.url);
-    const quality = article.contentMode === "feed_body" ? 1 : 2;
+    const quality = isFeedDocument(article.contentMode) ? 1 : 2;
     // Persist an explicit allowlist. Import HTML, observers, credentials and runtime state never reach SQLite.
     const snapshot = JSON.stringify({ document: article.document, entryId, url: article.url, title: article.title,
       author: article.author, publishedAt: article.publishedAt, renderProfile: article.renderProfile,
-      contentMode: article.contentMode, formulaDiagnostics: article.formulaDiagnostics,
+      contentMode: quality === 1 ? "feed_body" : article.contentMode, formulaDiagnostics: article.formulaDiagnostics,
       languageVariants: article.languageVariants, activeLanguage: article.activeLanguage, coverImageUrl: article.coverImageUrl });
     if (Buffer.byteLength(snapshot) > MAX_DOCUMENT_BYTES) throw new ArticlePersistenceContentError("正文超过本地保存大小限制，未替换已有正文。");
     return this.db.transaction(() => {
@@ -52,6 +56,32 @@ export class ArticleStore {
       if (!variant && quality >= 2) this.finishAcquisition(entryId);
       return true;
     })();
+  }
+
+  /** A foreground read never claims the scheduled job or changes its retry budget.
+   * The same guard is checked again in the transaction that upgrades the body. */
+  excerptRecoveryVersion(entry: RecoveryEntry): string | undefined {
+    const candidate = this.db.prepare(`SELECT d.saved_at || ':' || s.updated_at || ':' || sub.updated_at || ':' || a.attempts AS version
+      FROM entries e
+      JOIN article_documents d ON d.entry_id=e.id AND d.variant='' AND d.quality=1
+      JOIN article_acquisitions a ON a.entry_id=e.id AND a.state='failed' AND a.failure='http_403'
+      JOIN sources s ON s.id=e.source_id AND s.kind IN ('rss','generic') AND s.polling_enabled=1 AND s.status='active'
+      JOIN subscriptions sub ON sub.source_id=s.id AND sub.subscribed=1
+      WHERE e.id=? AND e.source_id=? AND e.created_at=? AND e.original_url=?
+        AND NOT EXISTS(SELECT 1 FROM dismissed_contents WHERE canonical_identity=COALESCE(e.canonical_identity,e.canonical_url))`)
+      .get(entry.id, entry.sourceId, entry.createdAt, entry.url) as { version: string } | undefined;
+    if (candidate && this.read(entry.id)?.contentMode === "feed_excerpt") return candidate.version;
+  }
+
+  stopExcerptRecovery(entry: RecoveryEntry, version: string, failure: string): void {
+    this.db.transaction(() => {
+      if (this.excerptRecoveryVersion(entry) === version) this.finishAcquisition(entry.id, failure);
+    })();
+  }
+
+  saveRecoveredOriginal(entry: RecoveryEntry, version: string, article: ReaderArticle): boolean {
+    if (article.entryId !== entry.id || (article.contentMode ?? "article") !== "article") return false;
+    return this.db.transaction(() => this.excerptRecoveryVersion(entry) === version && this.save(entry.id, article))();
   }
 
   registerImage(entryId: string, rawUrl: string, rawReferrer: string): void {

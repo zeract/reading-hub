@@ -445,14 +445,23 @@ export interface ReaderArticle {
   contentHtml: string;
 }
 
-export type ReaderContentMode = "article" | "feed_body" | "feed_summary" | "source_summary";
+export type ReaderContentMode = "article" | "feed_body" | "feed_excerpt" | "feed_summary" | "source_summary";
 
-/** Summary-only documents must never be treated as a full article by AI flows. */
+/** Feed documents are durable but cannot satisfy an original-page acquisition. */
+export function isFeedDocument(mode: ReaderContentMode | undefined): boolean {
+  return mode === "feed_body" || mode === "feed_excerpt";
+}
+
+export function isIncompleteReaderContent(mode: ReaderContentMode | undefined): boolean {
+  return mode === "feed_excerpt" || isReaderSummaryContent(mode);
+}
+
 export function isReaderSummaryContent(mode: ReaderContentMode | undefined): boolean {
   return mode === "feed_summary" || mode === "source_summary";
 }
 
 export function readerSummaryUnavailableMessage(mode: ReaderContentMode | undefined): string {
+  if (mode === "feed_excerpt") return "当前只有订阅节选，无法生成完整改写。请先重新读取原页。";
   return mode === "source_summary"
     ? "当前只有已收集的内容摘要，无法生成完整改写。请先在原文中确认正文可用。"
     : "当前只有订阅摘要，无法生成完整改写。请先在原文中确认正文可用。";
@@ -558,7 +567,7 @@ export type ReaderArticleResult = { kind: "article"; article: ReaderArticle };
 export type ReaderReadCancelledResult = { kind: "cancelled" };
 
 /** Result of opening an entry in the app. Some sites forbid automated extraction. */
-export type ArticleReadResult = ReaderArticleResult | ReaderReadCancelledResult | { kind: "embedded" };
+export type ArticleReadResult = ReaderArticleResult | ReaderReadCancelledResult | { kind: "embedded" } | { kind: "unchanged" };
 
 /** Language switches may return an article or be superseded, but never open an embedded view. */
 export type ReaderLanguageReadResult = ReaderArticleResult | ReaderReadCancelledResult;

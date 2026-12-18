@@ -10,7 +10,7 @@ import { ReadingDatabase } from "../src/main/database";
 import { RssConnector, GenericConnector } from "../src/main/connectors";
 import { ConnectorRegistry } from "../src/main/connector-registry";
 import { SyncManager } from "../src/main/sync-manager";
-import { NetworkRequestError, type PublicHttpClient } from "../src/main/http";
+import { HttpStatusError, NetworkRequestError, type PublicHttpClient } from "../src/main/http";
 import { RobotsDisallowedError } from "../src/main/robots";
 import { contentNormalizer } from "../src/main/content-normalizer";
 
@@ -492,4 +492,93 @@ it('restores expired language authority from the local original while offline an
   await expect(f.library.readLanguageVariant(entry,f.source,'https://example.com/not-declared')).rejects.toThrow('语言版本已过期或不可用');
   expect(f.http.getText).not.toHaveBeenCalled();expect(f.http.getImageDataUrl).not.toHaveBeenCalled();
  }finally{vi.useRealTimers();await f.close();}
+});
+
+async function rejectedExcerpt(f: ReturnType<typeof fixture>, slug = "post", failure = "http_403") {
+  const entry = contentNormalizer.normalize({url:"https://example.com/" + slug, title:"Interrupted article"}, f.source);
+  f.db.saveEntries([entry]);
+  const saved = f.db.getEntry(entry.id)!;
+  const excerpt = await f.reader.readFeedBody(saved,
+    `<p>Opening paragraph of this article.</p><p><a href="${entry.url}">[...]</a></p>`, f.source.url);
+  expect(excerpt?.contentMode).toBe("feed_excerpt");
+  f.db.articles.save(entry.id, excerpt!);
+  f.db.articles.enqueue(entry.id);
+  f.db.articles.beginAcquisition(f.db.articles.nextAcquisition()!);
+  f.db.articles.finishAcquisition(entry.id, failure);
+  return saved;
+}
+
+it("serves a durable excerpt first and recovers once from a public HTML response without another Feed or render", async () => {
+  const path = location(), f = fixture(path);
+  let id = "";
+  try {
+    const entry = await rejectedExcerpt(f);
+    id = entry.id;
+    const raw = (f.db as any).db;
+    expect(JSON.parse(raw.prepare("SELECT snapshot_json FROM article_documents").get().snapshot_json).contentMode).toBe("feed_body");
+    expect((await f.library.read(entry, f.source)).contentMode).toBe("feed_excerpt");
+    expect(f.http.getText).not.toHaveBeenCalled();
+    f.http.getText.mockResolvedValue({url:entry.url,status:200,contentType:"text/html",text:"<article>"+body+"</article>"} as never);
+    const signal = new AbortController().signal;
+    const results = await Promise.all([f.library.recoverExcerpt(entry,signal),f.library.recoverExcerpt(entry,signal)]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(f.http.getText).toHaveBeenCalledTimes(1);
+    expect(f.http.getText).toHaveBeenCalledWith(entry.url,undefined,expect.objectContaining({preferHtml:true}));
+    expect(raw.prepare("SELECT state,attempts,failure,next_attempt_at FROM article_acquisitions").get())
+      .toEqual({state:"done",attempts:1,failure:null,next_attempt_at:null});
+  } finally { await f.close(); }
+  const offline = new ReadingDatabase(path);
+  try {
+    expect(offline.articles.hasOriginal(id)).toBe(true);
+    expect(offline.articles.read(id,"",true)?.contentHtml).toContain("技术说明");
+  } finally { offline.close(); }
+});
+
+it("throttles excerpt recovery per entry and origin, without rescheduling denied work or overwriting local content",async()=>{
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    const a = await rejectedExcerpt(f), b = await rejectedExcerpt(f,"other");
+    const blocked = await rejectedExcerpt(f,"blocked","access_challenge");
+    const signal = new AbortController().signal;
+    const original = f.db.articles.read(a.id);
+    f.http.getText.mockRejectedValue(new HttpStatusError(403));
+    await f.library.recoverExcerpt(blocked,signal);
+    expect(f.http.getText).not.toHaveBeenCalled();
+    await f.library.recoverExcerpt(a,signal);
+    await f.library.recoverExcerpt(b,signal);
+    expect(f.http.getText).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await f.library.recoverExcerpt(a,signal);
+    await f.library.recoverExcerpt(b,signal);
+    expect(f.http.getText).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(30*60_000);
+    f.http.getText.mockResolvedValue({url:a.url,status:200,contentType:"text/html",text:"<html><body></body></html>"} as never);
+    await f.library.recoverExcerpt(a,signal);
+    expect(f.http.getText).toHaveBeenCalledTimes(3);
+    expect(f.db.articles.read(a.id)).toEqual(original);
+    await vi.advanceTimersByTimeAsync(30*60_000);
+    f.http.getText.mockRejectedValue(new RobotsDisallowedError());
+    await f.library.recoverExcerpt(a,signal);
+    expect(f.db.articles.excerptRecoveryVersion(a)).toBeUndefined();
+    expect(f.db.articles.read(a.id)).toEqual(original);
+    expect(f.db.articles.nextAcquisitionRetry()).toBeUndefined();
+    expect(f.db.articles.nextAcquisition()).toBeUndefined();
+  } finally { await f.close(); vi.useRealTimers(); }
+});
+
+it("cancels a late foreground recovery without consuming the background budget",async()=>{
+  const f=fixture();
+  try {
+    const entry=await rejectedExcerpt(f), controller=new AbortController();
+    const article=withArticleDocument({entryId:entry.id,url:entry.url,title:entry.title,renderProfile:"standard",contentHtml:body});
+    let finish!:()=>void;
+    vi.spyOn(f.reader,"readOriginalOnce").mockImplementation(()=>new Promise(resolve=>{finish=()=>resolve(article);}));
+    const pending=f.library.recoverExcerpt(entry,controller.signal);
+    await vi.waitFor(()=>expect(finish).toBeDefined());
+    controller.abort();finish();
+    await expect(pending).rejects.toThrow();
+    expect(f.db.articles.read(entry.id)?.contentMode).toBe("feed_excerpt");
+    expect((f.db as any).db.prepare("SELECT attempts,failure FROM article_acquisitions").get()).toEqual({attempts:1,failure:"http_403"});
+  } finally {await f.close();}
 });

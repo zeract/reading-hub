@@ -7,7 +7,7 @@ import { AiServiceError, type AiService } from "./ai-service";
 import { throwIfAborted } from "./cancellation";
 import { parseRewriteSettings, type ArticleRewrite, type RewriteSettings } from "../shared/rewrite";
 import { RewriteContentError } from "./rewrite-content";
-import { isReaderSummaryContent, readerSummaryUnavailableMessage } from "../shared/types";
+import { isIncompleteReaderContent, readerSummaryUnavailableMessage } from "../shared/types";
 /** Durable user-requested jobs, independent of reader windows and source synchronization. */
 export class RewriteService {
     private closing = false;
@@ -106,7 +106,7 @@ export class RewriteService {
         const article = withArticleDocument(await this.articles.read(entry, this.database.getSource(entry.sourceId), { signal, refresh:legacy, legacyImport:legacy }));
         throwIfAborted(signal);
         const plain=articleDocumentText(article.document!);
-        if(isReaderSummaryContent(article.contentMode))throw new RewriteContentError(readerSummaryUnavailableMessage(article.contentMode));
+        if(isIncompleteReaderContent(article.contentMode))throw new RewriteContentError(readerSummaryUnavailableMessage(article.contentMode));
         if(plain.length<80 || plain.length>180000)throw new RewriteContentError("可读取的正文长度超出改写范围（80 至 18 万字符）。");
         let usedModel = job.settings.model;
         const run: import("./rewrite-pipeline").RewriteRunner = async (stage, prompt, requestSignal) => {

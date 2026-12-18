@@ -35,10 +35,11 @@ describe("reader fallback diagnostics", () => {
     ["", "feed_entry_missing"],
     [`<item><title>Post</title><link>${entry.url}</link></item>`, "feed_body_missing"]
   ])("distinguishes an absent entry from a missing feed body", async (item, reason) => {
-    const { reader } = setup(new HttpStatusError(403), feed(item));
+    const { reader, renderer } = setup(new HttpStatusError(403), feed(item));
     const diagnostics: ReaderDiagnostic[] = [];
     expect((await reader.read(entry, source, { onDiagnostic: d => diagnostics.push(d) })).contentMode).toBe("feed_summary");
-    expect(diagnostics).toEqual([{ stage: "static", reason: "http", status: 403 }, { stage: "render", reason: "http", status: 403 }, { stage: "feed", reason }]);
+    expect(renderer.render).not.toHaveBeenCalled();
+    expect(diagnostics).toEqual([{ stage: "static", reason: "http", status: 403 }, { stage: "feed", reason }]);
   });
 
   it("keeps a usable feed body and its original-page failure separate", async () => {

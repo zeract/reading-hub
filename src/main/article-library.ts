@@ -1,5 +1,6 @@
 import type { CollectedArticleBody, Entry, ReaderArticle, Source } from "../shared/types";
-import { isReaderSummaryContent } from "../shared/types";
+import { WeightedLruCache } from "./weighted-lru-cache";
+import { isFeedDocument, isReaderSummaryContent } from "../shared/types";
 import { assertPublicUrl, canonicalizeUrl } from "../shared/url";
 import { ArticleReader, type ReaderReadOptions } from "./article-reader";
 import { withArticleDocument } from "./article-document";
@@ -29,6 +30,9 @@ export class ArticleLibrary {
   private requested = false;
   private started = false;
   private readonly reads = new SharedTaskMap<AcquiredArticle>();
+  private readonly recoveryCooldown = new WeightedLruCache<string, number>({
+    maxEntries: 512, maxWeight: 512, weight: () => 1, expiresAt: deadline => deadline
+  });
   private readonly activeReads = new Set<Promise<ReaderArticle>>();
   private retryTimer?: ReturnType<typeof setTimeout>;
   private initialization?: Promise<void>;
@@ -85,6 +89,37 @@ export class ArticleLibrary {
       this.wake();
       // A summary response must not replace the local full body even during an explicit refresh.
       return isReaderSummaryContent(article.contentMode) ? (await this.storage.call("read", entry.id)) ?? article : article;
+    });
+  }
+
+  /** Only the visible reader invokes this, after presenting the saved excerpt.
+   * Reserve both limits before starting transport, even if the window then closes. */
+  recoverExcerpt(entry: Entry, signal: AbortSignal): Promise<ReaderArticle | undefined> {
+    return this.work(signal, async active => {
+      const { id, sourceId, createdAt, url } = entry;
+      const identity = { id, sourceId, createdAt, url };
+      const version = await this.storage.call("excerptRecoveryVersion", identity);
+      throwIfAborted(active);
+      if (version === undefined) return;
+      const origin = assertPublicUrl(url).origin;
+      if (this.recoveryCooldown.get(id) || this.recoveryCooldown.get(origin)) return;
+      this.recoveryCooldown.set(id, Date.now() + 30 * 60_000);
+      this.recoveryCooldown.set(origin, Date.now() + 30_000);
+      let article: ReaderArticle;
+      try {
+        article = await this.trackRead(() => this.reader.readOriginalOnce(entry, active));
+      } catch (error) {
+        throwIfAborted(active);
+        const failure = acquisitionFailure(error);
+        if (["access_challenge", "robots_disallowed", "http_401", "http_404", "http_410"].includes(failure)) {
+          await this.storage.call("stopExcerptRecovery", identity, version, failure);
+        }
+        return;
+      }
+      throwIfAborted(active);
+      if (!await this.storage.call("saveRecoveredOriginal", identity, version, article)) return;
+      this.wake();
+      return this.reader.restoreSavedArticle(entry, article, active);
     });
   }
 
@@ -167,7 +202,7 @@ export class ArticleLibrary {
         options.onDiagnostic?.(diagnostic);
       } }));
       throwIfAborted(signal);
-      return { article, failure: article.contentMode === "feed_body" || isReaderSummaryContent(article.contentMode)
+      return { article, failure: isFeedDocument(article.contentMode) || isReaderSummaryContent(article.contentMode)
         ? fallbackAcquisitionFailure(diagnostics) : undefined };
     };
     // Diagnostic observers belong to their own request. Explicit rereads do

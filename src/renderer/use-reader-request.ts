@@ -22,6 +22,12 @@ export function useReaderRequest(entryId: string) {
     return {
       id,
       isCurrent: () => current.current === batch && batch.guard.isCurrent(revision),
+      cancel: () => {
+        if (batch.activeId === id) {
+          batch.guard.invalidate();
+          cancelActive();
+        }
+      },
       finish: () => { if (batch.activeId === id) batch.activeId = undefined; }
     };
   }, [batch, cancelActive]);

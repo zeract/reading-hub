@@ -53,6 +53,15 @@ describe("reader audit cancellation", () => {
     expect(readerAuditSessionUnavailable(source, { renderWithZhihuSession: async url => ({ url, html: "", title: "" }) })).toBe(false);
   });
 
+  it("does not count Feed excerpts as full articles", () => {
+    const entry = auditEntry("excerpt");
+    const result = inspectReaderAuditArticle(auditSource, entry, {
+      entryId: entry.id, url: entry.url, title: entry.title, renderProfile: "standard", contentMode: "feed_excerpt",
+      contentHtml: "<p>Opening paragraph.</p>"
+    });
+    expect(result.issues).toContain("仅验证了订阅节选，原文正文与公式未验证");
+  });
+
   it.each(["feed_summary", "source_summary"] as const)("does not count %s as verified article content", contentMode => {
     const entry = auditEntry("summary");
     const result = inspectReaderAuditArticle(auditSource, entry, {

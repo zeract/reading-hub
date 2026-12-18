@@ -166,3 +166,34 @@ it("drains accepted rewrite progress/checkpoints on close and restores them with
   finally{await restarted.close();}
  }finally{await worker.close();db.close();}
 });
+
+it.each(["delete","pause","foreground","recover"])("rechecks excerpt ownership at the worker commit point (%s)", async action => {
+  const file=path.join(directory,`excerpt-${action}.sqlite`), db=new ReadingDatabase(file);
+  const source=db.createSource({url:"https://example.com/feed",kind:"rss",title:"Feed",pollingEnabled:true});
+  const url="https://example.com/post";
+  db.saveEntries([{id:"excerpt",sourceId:source.id,url,canonicalUrl:url,title:"Body",contentHash:"hash",read:false,favorite:false,createdAt:1}]);
+  const entry=db.getEntry("excerpt")!;
+  const worker=new StorageWorkerClient(file,workerFile);
+  const document=(contentHtml:string)=>withArticleDocument({entryId:entry.id,url,title:entry.title,renderProfile:"standard",contentHtml});
+  try {
+    await worker.call("save",entry.id,{...document(`<p>Opening</p><a href="${url}">Continue reading</a>`),contentMode:"feed_body"});
+    await worker.call("enqueue",entry.id);
+    expect(await worker.call("excerptRecoveryVersion",entry)).toBeUndefined();
+    await worker.call("beginAcquisition",(await worker.call("nextAcquisition"))!);
+    await worker.call("finishAcquisition",entry.id,"http_403");
+    const version=await worker.call("excerptRecoveryVersion",entry);
+    expect(version).toBeTypeOf("string");
+    if(action==="delete")db.deleteSource(source.id);
+    if(action==="pause")db.setSubscribed(source.id,false);
+    if(action==="foreground")await worker.call("save",entry.id,document("<p>Newer manual read</p>"));
+    expect(await worker.call("saveRecoveredOriginal",entry,version!,document('<p>Recovered page</p><img src="https://example.com/cover.png">'))).toBe(action==="recover");
+    const saved=db.articles.read(entry.id,"",true);
+    if(action==="delete")expect(saved).toBeUndefined();
+    if(action==="pause")expect(saved?.contentMode).toBe("feed_excerpt");
+    if(action==="foreground")expect(saved?.contentHtml).toContain("Newer manual read");
+    if(action==="recover")expect(saved?.contentHtml).toContain("Recovered page");
+    expect(db.articles.pendingMedia()).toHaveLength(action==="recover"?1:0);
+    const task=(db as any).db.prepare("SELECT state FROM article_acquisitions WHERE entry_id=?").get(entry.id);
+    expect(task?.state).toBe(action==="delete"?undefined:action==="pause"?"failed":"done");
+  } finally {await worker.close();db.close();}
+});

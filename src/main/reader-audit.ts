@@ -12,7 +12,7 @@ import { ManagedPageRenderer } from "./render-worker-pool";
 import type { RenderedPage } from "./page-renderer";
 import { resolveReaderProfile } from "./reader-extraction";
 import { RobotsDisallowedError, RobotsPolicy } from "./robots";
-import type { Entry, ReaderArticle, Source } from "../shared/types";
+import { isFeedDocument, isReaderSummaryContent, type Entry, type ReaderArticle, type Source } from "../shared/types";
 
 const DEFAULT_READ_TIMEOUT_MS = 45_000;
 const DEFAULT_IMAGE_TIMEOUT_MS = 25_000;
@@ -43,7 +43,7 @@ export type ReaderAuditResult = {
   formulaDiagnostics?: string[];
   rawTeXDiagnostics?: string[];
   renderedMathDiagnostics?: string[];
-  mode?: "article" | "feed_body" | "feed_summary" | "source_summary" | "embedded";
+  mode?: ReaderArticle["contentMode"] | "embedded";
   sample?: ReaderAuditSampleKind;
   status?: "passed" | "issues" | "skipped" | "failed" | "timed_out";
   durationMs?: number;
@@ -52,7 +52,7 @@ export type ReaderAuditResult = {
 
 export type SavedReaderAudit = {
   document: "saved" | "missing" | "invalid";
-  quality?: "original" | "feed";
+  quality?: "original" | "feed" | "excerpt";
   images?: { total: number; stored: number; missing: number; invalid: number };
 };
 
@@ -71,7 +71,7 @@ export function inspectSavedReader(store: Pick<ArticleStore, "read" | "imageByte
         else images.stored++;
       } catch { images.invalid++; }
     }
-    return { document: "saved", quality: article.contentMode === "feed_body" ? "feed" : "original", images };
+    return { document: "saved", quality: article.contentMode === "feed_excerpt" ? "excerpt" : isFeedDocument(article.contentMode) ? "feed" : "original", images };
   } catch { return { document: "invalid" }; }
 }
 
@@ -221,13 +221,15 @@ export function inspectReaderAuditArticle(source: Source, entry: Entry, article:
   const rawInlineTeX = findLeakedInlineMath(plainText(unrenderedHtml));
   const rawFormulaDiagnostics = [...rawTeXCommands, ...rawInlineTeX].slice(0, 2);
   const issues: string[] = [];
-  if (article.contentMode === "feed_summary" || article.contentMode === "source_summary") {
+  if (article.contentMode === "feed_excerpt") {
+    issues.push("仅验证了订阅节选，原文正文与公式未验证");
+  } else if (isReaderSummaryContent(article.contentMode)) {
     issues.push("仅验证了已收集摘要，原文正文与公式未验证");
   }
   const formulaCounts = article.formulaDiagnostics;
   // Follow-feed cards can legitimately be a short public status update rather
   // than a long-form article. Their in-app display is still valid.
-  if (text.length < 180 && source.kind !== "zhihu_follow" && source.kind !== "academic" && article.contentMode !== "feed_body" && article.contentMode !== "feed_summary") issues.push("正文过短");
+  if (text.length < 180 && source.kind !== "zhihu_follow" && source.kind !== "academic" && !isFeedDocument(article.contentMode) && article.contentMode !== "feed_summary") issues.push("正文过短");
   const sanitised = load(`<article id="audit-sanitised">${html}</article>`);
   const executableElement = sanitised("script, iframe, object, embed").length > 0 || sanitised("#audit-sanitised *").toArray().some((node: any) => {
     const attributes = node.attribs || {};

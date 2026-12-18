@@ -149,6 +149,12 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
   handle(IPC_CHANNELS.entry.readContent, (event, entryId: unknown, rawRequestId: unknown, rawRefresh?: unknown) => {
     const entry = findEntry(database, requireEntityId(entryId));
     const requestId = requireText(rawRequestId, "正文请求标识无效。", 160);
+    if (rawRefresh === "recover-excerpt") {
+      return readerRequestResult(foregroundRequests.run(event.sender, async signal => {
+        const article = await articles.recoverExcerpt(entry, signal);
+        return article ? { kind: "article" as const, article: readerPresentation(article) } : { kind: "unchanged" as const };
+      }, `read:${requestId}`));
+    }
     const refresh = rawRefresh === undefined ? false : requireBoolean(rawRefresh, "重新读取参数无效。");
     return readerRequestResult(foregroundRequests.run(event.sender, async (signal) => {
       try {

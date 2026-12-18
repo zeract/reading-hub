@@ -27,7 +27,37 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 describe("successful reading lifecycle", () => {
-  it.each(["feed_body", "feed_summary"])("lets a %s fallback return to the original after a user retry", async (contentMode) => {
+  it("keeps the committed excerpt visible while one opening request recovers its original", async () => {
+    let resolve!: (result: unknown) => void;
+    read.mockResolvedValueOnce({kind:"article",article:{...article,contentMode:"feed_excerpt",savedAt:1,contentHtml:"<p>Local opening</p>"}})
+      .mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    await render();
+    expect(container.textContent).toContain("Local opening");
+    expect(container.querySelector(".reader-content-notice")?.textContent).toContain("节选");
+    expect(container.querySelector(".reader-loading")).toBeNull();
+    expect(read.mock.calls.at(-1)?.[2]).toBe("recover-excerpt");
+    await render({...card, read:true});
+    expect(read.mock.calls.filter(args => args[2] === "recover-excerpt")).toHaveLength(1);
+    await act(async () => resolve({kind:"article",article}));
+    expect(container.textContent).toContain("Loaded article content");
+    expect(container.querySelector(".reader-content-notice")).toBeNull();
+  });
+
+  it("cancels an excerpt upgrade on selection change and ignores a late success", async () => {
+    let resolve!: (result: unknown) => void;
+    read.mockResolvedValueOnce({kind:"article",article:{...article,contentMode:"feed_excerpt",savedAt:1}})
+      .mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+      .mockResolvedValueOnce({kind:"article",article:{...article,entryId:"two",contentHtml:"<p>Other article</p>"}});
+    await render();
+    const recoveryId = read.mock.calls[1][1];
+    await render({...card,id:"two"});
+    expect(cancelRead).toHaveBeenCalledWith(recoveryId);
+    await act(async () => resolve({kind:"article",article}));
+    expect(container.textContent).toContain("Other article");
+    expect(container.textContent).not.toContain("Loaded article content");
+  });
+
+  it.each(["feed_body", "feed_summary", "feed_excerpt"])("lets a %s fallback return to the original after a user retry", async (contentMode) => {
     read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode } });
     await render();
     const notice = container.querySelector(".reader-content-notice")!;

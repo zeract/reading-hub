@@ -4,7 +4,7 @@ import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
 import { normalizeRewriteCards } from "./rewrite-cards";
 import { load } from "cheerio";
-import { isReaderSummaryContent, readerSummaryUnavailableMessage, type ReaderArticle } from "../shared/types";
+import { isIncompleteReaderContent, readerSummaryUnavailableMessage, type ReaderArticle } from "../shared/types";
 export const REWRITE_PROMPT_VERSION = 13;
 const markdownLabel = (value:string) => value.replace(/[\\\[\]]/g, "\\$&").replace(/\s+/g," ");
 const markdownDestination = (value:string) => value.replace(/[<>\s]/g,c=>encodeURIComponent(c));
@@ -14,7 +14,7 @@ export class RewriteContentError extends Error {
 }
 /** Use semantic source TeX once, not both rendered and accessibility copies. No network media. */
 export function rewriteText(article: ReaderArticle, validate = true): string {
-    if (isReaderSummaryContent(article.contentMode))
+    if (isIncompleteReaderContent(article.contentMode))
         throw new RewriteContentError(readerSummaryUnavailableMessage(article.contentMode));
     const $ = load(`<main>${article.contentHtml}</main>`);
     normalizeRewriteCards($);
