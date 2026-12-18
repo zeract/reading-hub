@@ -21,21 +21,30 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
       return { x: Math.max(0, Math.ceil(r.left)), y: Math.max(0, Math.ceil(r.top)),
         width: Math.floor(r.width), height: Math.floor(r.height) };
     };
+    let opened = false;
     let previous = bounds();
     const update = () => {
       const next = bounds();
       if (next.x === previous.x && next.y === previous.y && next.width === previous.width && next.height === previous.height) return;
       previous = next;
+      if (!opened) return;
       void window.reader.originalPage("position", entryId, id, next).catch(() => {
         if (request.current === id) setError("原网页位置更新失败，请返回后重开。");
       });
     };
-    void window.reader.originalPage("open", entryId, id, previous).then(article => {
+    // A superseded mount (including StrictMode's effect replay) must not
+    // initiate a second native navigation for the same activation.
+    queueMicrotask(() => {
       if (request.current !== id) return;
-      if (article?.entryId === entryId) saved.current(article);
-      else setError("未能取得完整正文，已保留本地内容。");
-    }).catch(() => {
-      if (request.current === id) setError("原网页无法打开，已保留本地内容。");
+      if (document.hidden || document.querySelector("dialog[open]")) return close.current();
+      opened = true;
+      void window.reader.originalPage("open", entryId, id, previous).then(article => {
+        if (request.current !== id) return;
+        if (article?.entryId === entryId) saved.current(article);
+        else setError("未能取得完整正文，已保留本地内容。");
+      }).catch(() => {
+        if (request.current === id) setError("原网页无法打开，已保留本地内容。");
+      });
     });
     const resize = new ResizeObserver(update);
     resize.observe(host);
@@ -50,7 +59,7 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
       dialogs.disconnect();
       window.removeEventListener("resize", update);
       document.removeEventListener("visibilitychange", onVisibility);
-      void window.reader.originalPage("close", entryId, id).catch(() => undefined);
+      if (opened) void window.reader.originalPage("close", entryId, id).catch(() => undefined);
     };
   }, [entryId]);
 

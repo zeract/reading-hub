@@ -534,6 +534,28 @@ it("serves a durable excerpt first and recovers once from a public HTML response
   } finally { offline.close(); }
 });
 
+it("routes a known 403 card directly to one visible navigation, respecting cooldowns and current eligibility", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    const a = await rejectedExcerpt(f), b = await rejectedExcerpt(f, "other");
+    const blocked = await rejectedExcerpt(f, "challenge", "access_challenge");
+    const open = (entry: typeof a) => f.library.recoverExcerpt(entry, new AbortController().signal, "open-excerpt");
+    expect(await open(blocked)).toBeUndefined();
+    expect(await Promise.all([open(a),open(a)])).toEqual(["open","manual"]);
+    expect(await open(b)).toBe("manual");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await open(a)).toBe("manual");
+    expect(await open(b)).toBe("open");
+    expect(f.db.articles.acquisitionState(a)).toBe("failed");
+    expect(f.db.articles.read(a.id)?.contentMode).toBe("feed_excerpt");
+    f.db.articles.save(a.id,withArticleDocument({entryId:a.id, url:a.url, title:a.title, renderProfile:"standard", contentHtml:body}));
+    expect(await open(a)).toMatchObject({entryId:a.id,document:expect.anything()});
+    expect(f.http.getText).not.toHaveBeenCalled();
+    expect(f.renderer.render).not.toHaveBeenCalled();
+  } finally { await f.close(); vi.useRealTimers(); }
+});
+
 it("throttles excerpt recovery per entry and origin, without rescheduling denied work or overwriting local content",async()=>{
   vi.useFakeTimers();
   const f = fixture();

@@ -80,8 +80,9 @@ export function ReaderPlaceholder() {
   </section>;
 }
 
-export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, readerOnly, onToggleReaderOnly, onOpenSettings }: {
+export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favoriteUpdating, readerOnly, onToggleReaderOnly, onOpenSettings }: {
   entry: Entry;
+  consumeOpen?: (entryId: string) => boolean;
   source?: Source;
   onUpdateEntry: (entry: Entry, field: "read" | "favorite", value: boolean) => Promise<boolean>;
   favoriteUpdating: boolean;
@@ -181,15 +182,19 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
   useEffect(() => {
     if (article?.entryId !== entry.id || checkedExcerpt.current) return;
     checkedExcerpt.current = true;
+    if (!consumeOpen?.(entry.id) || document.hidden || document.querySelector("dialog[open]")) return;
     const excerpt = article.contentMode === "feed_excerpt" && article.savedAt !== undefined;
     const summary = article.contentMode === "feed_summary" && article.canBrowseOriginal;
-    if (browsing || rewriteVisible || (!excerpt && !summary)) return;
+    if (browsing || rewriteVisible || assistantState !== "closed" || textSelection || imagePreview || (!excerpt && !summary)) return;
+    const openOriginal = Boolean(article.canBrowseOriginal);
     const request = beginArticleRequest();
     setCheckingOriginal(true);
-    void window.reader.readEntry(entry.id, request.id, "recover-excerpt").then(result => {
+    void window.reader.readEntry(entry.id, request.id, openOriginal ? "open-excerpt" : "recover-excerpt").then(result => {
       if (!request.isCurrent()) return;
       if (result.kind === "article" && result.article.entryId === entry.id) {
         setArticle(readerPresentation(result.article));
+      } else if (result.kind === "open-original" && openOriginal) {
+        if (!document.hidden && !document.querySelector("dialog[open]")) setBrowsingEntry(entry.id);
       } else if (result.kind === "unchanged") {
         setArticle({ ...article, canBrowseOriginal: result.canBrowseOriginal });
       }
@@ -200,7 +205,7 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
       request.finish();
     });
     return () => { request.cancel(); setCheckingOriginal(false); };
-  }, [article, entry.id, beginArticleRequest, browsing, rewriteVisible, assistantState, textSelection, imagePreview]);
+  }, [article, entry.id, consumeOpen, beginArticleRequest, browsing, rewriteVisible, assistantState, textSelection, imagePreview]);
 
   // Only a successfully committed article counts as reading. Failed extraction
   // or merely launching a restricted original window leaves the card unread.

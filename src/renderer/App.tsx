@@ -1,5 +1,5 @@
 import { sourceCapabilities } from "../shared/source-capabilities";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Entry, OpmlImportResult, Source } from "../shared/types";
 import type { PendingPreview } from "../shared/ipc";
 import { errorMessage } from "./errors";
@@ -166,8 +166,17 @@ function AppShell() {
   }, [applyEntryState]);
   const { updateEntry, isEntryUpdating } = useEntryMutations({ onCommitted: commitEntryState, reload, createErrorReporter: captureNotice });
 
+  // Restoring the reading pane (e.g. after Settings) is not a card activation.
+  const pendingOpen = useRef<string | undefined>(undefined);
+  useEffect(() => { if (appView !== "library") pendingOpen.current = undefined; }, [appView]);
   const openReader = useCallback((entry: Entry) => {
+    pendingOpen.current = entry.id;
     setReadingEntry(entry);
+  }, []);
+  const consumeOpen = useCallback((id: string) => {
+    if (pendingOpen.current !== id) return false;
+    pendingOpen.current = undefined;
+    return true;
   }, []);
 
   const selectSource = useCallback((sourceId?: string) => {
@@ -290,6 +299,7 @@ function AppShell() {
       />
       {readingEntry ? <ReaderView
         entry={readingEntry}
+        consumeOpen={consumeOpen}
         source={sourceById.get(readingEntry.sourceId)}
         onUpdateEntry={updateEntry}
         favoriteUpdating={isEntryUpdating(readingEntry.id, "favorite")}

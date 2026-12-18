@@ -147,7 +147,7 @@ export class ArticleLibrary {
 
   /** A reader opening a saved fragment can observe scheduled work, or make
    * one rate-limited acquisition after a past 403. No background retry loop. */
-  recoverExcerpt(entry: Entry, signal: AbortSignal): Promise<ReaderArticle | "manual" | undefined> {
+  recoverExcerpt(entry: Entry, signal: AbortSignal, intent: "recover-excerpt" | "open-excerpt" = "recover-excerpt"): Promise<ReaderArticle | "manual" | "open" | undefined> {
     return this.work(signal, async active => {
       const observed = await this.observeAcquisition(entry, active);
       throwIfAborted(active);
@@ -155,17 +155,22 @@ export class ArticleLibrary {
       const { id, sourceId, createdAt, url } = entry;
       const identity = { id, sourceId, createdAt, url };
       const includeSummary = !!entry.summary;
-      const version = await this.storage.call("excerptRecoveryVersion", identity, includeSummary);
+      // A card activation for a known refusal goes straight to the visible
+      // reader. Never send a speculative HTTP request before that navigation.
+      const visible = intent === "open-excerpt";
+      const version = visible ? await this.visibleOriginalVersion(entry)
+        : await this.storage.call("excerptRecoveryVersion", identity, includeSummary);
       throwIfAborted(active);
       if (version === undefined) return;
       const origin = assertPublicUrl(url).origin;
       const recent = this.recoveryCooldown.get(id);
       if (recent) return recent.denied === version ? "manual" : undefined;
       // A cooled-down origin cannot confirm a new denial for this entry.
-      if (this.recoveryCooldown.get(origin)) return;
+      if (this.recoveryCooldown.get(origin)) return visible ? "manual" : undefined;
       const until = Date.now() + 30 * 60_000;
-      this.recoveryCooldown.set(id, { until });
+      this.recoveryCooldown.set(id, { until, denied: visible ? version : undefined });
       this.recoveryCooldown.set(origin, { until: Date.now() + 30_000 });
+      if (visible) return "open";
       let article: ReaderArticle;
       try {
         article = await this.trackRead(() => this.reader.readOriginalOnce(entry, active));

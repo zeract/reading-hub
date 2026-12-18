@@ -12,8 +12,9 @@ const article: ReaderArticle = { entryId: card.id, renderProfile: "standard", ti
 let update: ReturnType<typeof vi.fn>;
 let read: ReturnType<typeof vi.fn>;
 let cancelRead: ReturnType<typeof vi.fn>;
-async function render(entry = card, strict = false) {
-  const view = <ReaderPreferencesProvider><ReaderView favoriteUpdating={false} entry={entry} onUpdateEntry={update} readerOnly={false} onToggleReaderOnly={() => undefined} onOpenSettings={() => undefined} /></ReaderPreferencesProvider>;
+const activated = () => true;
+async function render(entry = card, strict = false, consumeOpen = activated) {
+  const view = <ReaderPreferencesProvider><ReaderView consumeOpen={consumeOpen} favoriteUpdating={false} entry={entry} onUpdateEntry={update} readerOnly={false} onToggleReaderOnly={() => undefined} onOpenSettings={() => undefined} /></ReaderPreferencesProvider>;
   await act(async () => root.render(strict ? <StrictMode>{view}</StrictMode> : view));
 }
 beforeEach(() => {
@@ -114,16 +115,40 @@ describe("successful reading lifecycle", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["feed_excerpt", "feed_summary"])("opens a previously refused %s from one card activation, including StrictMode", async contentMode => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const originalPage = vi.fn(async (action: string) => action === "open" ? article : undefined);
+    Object.assign(window.reader, { originalPage });
+    read.mockImplementation(async (_id, _request, mode) => mode === "open-excerpt" ? {kind:"open-original"} :
+      { kind: "article", article: {...article, contentMode, savedAt:1, canBrowseOriginal:true} });
+    await render(card, true);
+    expect(read.mock.calls.filter(args => args[2] === "open-excerpt")).toHaveLength(1);
+    expect(read.mock.calls.some(args => args[2] === "recover-excerpt")).toBe(false);
+    expect(originalPage.mock.calls.map(args => args[0])).toEqual(["open", "close"]);
+    expect(container.querySelector(".reader-content-notice")).toBeNull();
+    expect(container.textContent).toContain("Loaded article content");
+  });
+
+  it("does not open the original on a passive restoration or a later metadata refresh", async () => {
+    const originalPage = vi.fn();
+    Object.assign(window.reader, {originalPage});
+    read.mockResolvedValue({kind:"article",article:{...article,contentMode:"feed_excerpt",savedAt:1,canBrowseOriginal:true}});
+    await render(card, false, () => false);
+    await render({...card, read:true});
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(originalPage).not.toHaveBeenCalled();
+    expect(container.querySelector(".reader-content-notice")).not.toBeNull();
+  });
+
   it("closes the isolated page on selection change and ignores a late save", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     let finish!: (article: ReaderArticle) => void;
     const originalPage = vi.fn(async (action: string) => action === "open" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
     Object.assign(window.reader, { originalPage });
     read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_summary", canBrowseOriginal: true } })
-      .mockResolvedValueOnce({kind: "unchanged", canBrowseOriginal: true})
+      .mockResolvedValueOnce({kind: "open-original"})
       .mockResolvedValueOnce({ kind: "article", article: { ...article, entryId: "two", contentHtml: "<p>Second entry</p>" } });
     await render();
-    await act(async () => container.querySelector<HTMLButtonElement>(".reader-content-notice button")!.click());
     await render({ ...card, id: "two" });
     expect(originalPage).toHaveBeenLastCalledWith("close", card.id, expect.any(String));
     await act(async () => finish(article));

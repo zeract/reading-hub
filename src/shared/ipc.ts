@@ -117,7 +117,7 @@ export interface ReaderApi {
   calibrateSource(id: string): Promise<CalibrationResult>;
   listEntryPage(query?: EntryPageQuery): Promise<EntryPage>;
   getLibraryCounts(): Promise<LibraryCounts>;
-  readEntry(id: string, requestId: string, refresh?: boolean | "recover-excerpt"): Promise<ArticleReadResult>;
+  readEntry(id: string, requestId: string, refresh?: boolean | "recover-excerpt" | "open-excerpt"): Promise<ArticleReadResult>;
   /** Opens only a language URL declared by the currently loaded article. */
   readEntryLanguageVariant(id: string, url: string, requestId: string, inlineLanguage?: string): Promise<ReaderLanguageReadResult>;
   cancelEntryRead(requestId: string): Promise<void>;
