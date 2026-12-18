@@ -582,3 +582,65 @@ it("cancels a late foreground recovery without consuming the background budget",
     expect((f.db as any).db.prepare("SELECT attempts,failure FROM article_acquisitions").get()).toEqual({attempts:1,failure:"http_403"});
   } finally {await f.close();}
 });
+
+it("imports only a complete matching public page and preserves the committed document on restart", async () => {
+  const file = location(), f = fixture(file, true);
+  let id = "";
+  try {
+    const entry = await rejectedExcerpt(f);
+    id = entry.id;
+    const version = (await f.library.visibleOriginalVersion(entry))!;
+    const signal = new AbortController().signal;
+    const html = "<article>" + body + "<script>badScript()</script></article>";
+    for (const page of [
+      { url: entry.url + "/other", html },
+      { url: entry.url, html: "<p>Denied</p>" },
+      { url: entry.url, html: "<article>" + body + '<p><a href="' + entry.url + '">[...]</a></p></article>' }
+    ]) {
+      await expect(f.library.saveVisibleOriginal(entry, version, page, signal)).rejects.toThrow();
+      expect(f.db.articles.read(id)?.contentMode).toBe("feed_excerpt");
+    }
+    const saved = await f.library.saveVisibleOriginal(entry, version, { url: entry.url, html }, signal);
+    expect(saved.document).toBeDefined();
+    expect(await f.library.visibleOriginalVersion(entry)).toBeUndefined();
+    expect(f.http.getText).not.toHaveBeenCalled();
+    expect((f.db as any).db.prepare("SELECT state,failure FROM article_acquisitions").get()).toEqual({state:"done",failure:null});
+    expect(f.db.articles.ownsImage(id, "https://example.com/two.png")).toBe(true);
+  } finally { await f.close(); }
+  const db = new ReadingDatabase(file);
+  try {
+    const content = db.articles.read(id, "", true)!.contentHtml;
+    expect(content).toContain("技术说明");
+    expect(content).toContain("<table");
+    expect(content).not.toContain("badScript");
+  } finally { db.close(); }
+});
+
+it("supports a 403 card without a document only for explicit saving and rejects stale versions", async () => {
+  const f = fixture();
+  try {
+    const entry = await rejectedExcerpt(f);
+    const raw = (f.db as any).db;
+    raw.prepare("DELETE FROM article_documents WHERE entry_id=?").run(entry.id);
+    expect(f.db.articles.excerptRecoveryVersion(entry)).toBeUndefined();
+    const version = await f.library.visibleOriginalVersion(entry);
+    expect(version).toBeTruthy();
+    const card = { ...entry, summary: "Opening paragraph provided in the local RSS card." };
+    expect((await f.library.read(card, f.source)).contentMode).toBe("feed_summary");
+    expect(f.http.getText).not.toHaveBeenCalled();
+    const page = { url: entry.url, html: "<article>" + body + "</article>" };
+    const signal = new AbortController().signal;
+    const save = () => f.library.saveVisibleOriginal(entry, version!, page, signal);
+    const other = await rejectedExcerpt(f, "challenge", "access_challenge");
+    expect(await f.library.visibleOriginalVersion(other)).toBeUndefined();
+    const blocked = await rejectedExcerpt(f, "login", "http_401");
+    expect(await f.library.visibleOriginalVersion(blocked)).toBeUndefined();
+    raw.prepare("UPDATE sources SET updated_at=updated_at+1 WHERE id=?").run(entry.sourceId);
+    await expect(save()).rejects.toThrow("本地文章已变化");
+    expect(f.db.articles.read(entry.id)).toBeUndefined();
+    f.db.deleteSource(entry.sourceId);
+    await expect(save()).rejects.toThrow("本地文章已变化");
+    expect(f.db.articles.read(entry.id)).toBeUndefined();
+    expect(f.db.getEntry(entry.id)).toBeUndefined();
+  } finally { await f.close(); }
+});

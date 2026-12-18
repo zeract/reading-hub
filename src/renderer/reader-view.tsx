@@ -1,3 +1,4 @@
+import { InlineOriginal } from "./inline-original";
 import { isFeedDocument } from "../shared/types";
 import {ArticleBody} from "./article-body";
 import type {ArticleDocument} from "../shared/article-document";
@@ -90,6 +91,9 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
 }) {
   const rewrite = useArticleRewrite(entry.id);
   const rewriteVisible = rewrite.visible;
+  const [browsingEntry, setBrowsingEntry] = useState<string>();
+  const browsing = browsingEntry === entry.id && !rewriteVisible;
+  useEffect(() => { setBrowsingEntry(undefined); }, [entry.id]);
   const [article, setArticle] = useState<ReaderArticle>();
   const originalVariant=useRef<ReaderLanguageVariant|undefined>(undefined);
   const suspendedOriginal=useRef<{entryId:string;variant?:ReaderLanguageVariant}|undefined>(undefined);
@@ -176,7 +180,7 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
   useEffect(() => {
     if (article?.entryId !== entry.id || checkedExcerpt.current) return;
     checkedExcerpt.current = true;
-    if (rewriteVisible || article.contentMode !== "feed_excerpt" || article.savedAt === undefined) return;
+    if (browsing || rewriteVisible || article.contentMode !== "feed_excerpt" || article.savedAt === undefined) return;
     const request = beginArticleRequest();
     void window.reader.readEntry(entry.id, request.id, "recover-excerpt").then(result => {
       if (!request.isCurrent() || result.kind !== "article" || result.article.entryId !== entry.id) return;
@@ -185,7 +189,7 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
       if (request.isCurrent()) setLanguageSwitchError("未能更新原页，已保留本地节选。");
     }).finally(request.finish);
     return request.cancel;
-  }, [article, entry.id, beginArticleRequest, rewriteVisible, assistantState, textSelection, imagePreview]);
+  }, [article, entry.id, beginArticleRequest, browsing, rewriteVisible, assistantState, textSelection, imagePreview]);
 
   // Only a successfully committed article counts as reading. Failed extraction
   // or merely launching a restricted original window leaves the card unread.
@@ -382,8 +386,8 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
     <header className="reader-toolbar">
       <RewriteVersion state={rewrite} onSelect={(visible)=>{
       if (visible === rewriteVisible) return;
-      resetDocumentInteractions();rewrite.setVisible(visible);
-      readerWorkspaceElement.current?.querySelector(".reader-scroll")?.scrollTo({top:0});
+      setBrowsingEntry(undefined);resetDocumentInteractions();rewrite.setVisible(visible);
+      readerWorkspaceElement.current?.querySelector(".reader-scroll")?.scrollTo?.({top:0});
     }}/>
       <div className="reader-toolbar-center">
         {hasLanguageVariants && <div className="reader-toolbar-settings">
@@ -407,7 +411,7 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
       </div>
       <div className="reader-toolbar-actions">
         <button type="button" className={`toolbar-icon-button favorite-button${entry.favorite ? " is-favorite" : ""}`} aria-pressed={entry.favorite} aria-label={entry.favorite ? "取消收藏" : "收藏文章"} title={entry.favorite ? "取消收藏" : "收藏文章"} disabled={favoriteUpdating} onClick={() => void onUpdateEntry(entry, "favorite", !entry.favorite)}><AppIcon name="favorite"/></button>
-        <button type="button" className="toolbar-icon-button ai-toggle" aria-pressed={assistantVisible} aria-label={assistantVisible ? "最小化 AI 学习" : "打开 AI 学习"} title={assistantVisible ? "最小化 AI 学习" : "打开 AI 学习"} disabled={!aiArticle} onClick={toggleAssistant}><AppIcon name="ai"/></button>
+        <button type="button" className="toolbar-icon-button ai-toggle" aria-pressed={assistantVisible} aria-label={assistantVisible ? "最小化 AI 学习" : "打开 AI 学习"} title={assistantVisible ? "最小化 AI 学习" : "打开 AI 学习"} disabled={!aiArticle || browsing} onClick={toggleAssistant}><AppIcon name="ai"/></button>
         <button type="button" className="toolbar-icon-button reader-focus-toggle" aria-pressed={readerOnly} aria-label={readerOnly ? "退出沉浸阅读" : "仅保留阅读栏"} title={readerOnly ? "退出沉浸阅读" : "仅保留阅读栏"} onClick={onToggleReaderOnly}><AppIcon name="expand"/></button>
         <button type="button" className="toolbar-icon-button external-button" aria-label="在浏览器中打开原文" title="在浏览器中打开原文" onClick={() => void window.reader.openExternal(article?.url || entry.url)}><AppIcon name="external"/></button>
       </div>
@@ -415,14 +419,26 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
     <ReaderPreferenceStatus />
     </div>
     <div ref={readerWorkspaceElement} className={`reader-workspace ${assistantVisible && aiArticle ? "reader-workspace--assistant" : ""}`}>
-      <div className="reader-scroll" onScroll={textSelection ? clearTextSelection : undefined}>
+      {browsing && <InlineOriginal key={entry.id} entryId={entry.id} url={entry.url}
+        onClose={() => setBrowsingEntry(undefined)}
+        onSaved={original => {
+          if (renderedEntryId.current !== original.entryId) return;
+          setBrowsingEntry(undefined);
+          setArticle(readerPresentation(original));
+          readerWorkspaceElement.current?.querySelector(".reader-scroll")?.scrollTo?.({top:0});
+        }}/>}
+      <div className="reader-scroll" hidden={browsing} onScroll={textSelection ? clearTextSelection : undefined}>
         {!rewriteVisible && loading && <div className="reader-loading" role="status"><span className="loading-mark" /><p>正在准备适合阅读的正文…</p></div>}
         {!rewriteVisible && !loading && embedded && <div className="reader-embedded"><h1>{entry.title}</h1><p>该站点不允许自动提取正文，原文已在 Reading Hub 的受限窗口中打开。该窗口不使用外部浏览器，也不会复用登录态。</p><button type="button" className="primary-action" onClick={() => void loadArticle()}>重新打开原文</button></div>}
         {!rewriteVisible && !loading && error && <div className="reader-failure"><h1>{entry.title}</h1><p>{error}</p><div><button type="button" className="primary-action" onClick={() => void loadArticle()}>重试</button><button type="button" onClick={openEmbedded}>在应用内打开原文</button></div></div>}
         <RewrittenArticle state={rewrite} bodyRef={articleBodyElement} bodyProps={{onErrorCapture:handleContentError,onClick:handleContentClick,onKeyDown:handleContentKeyDown,onKeyUp:captureArticleSelection,onMouseUp:captureArticleSelection}}/>
         {!rewriteVisible && !loading && article && <article key={documentId} className="reader-article" hidden={rewriteVisible} onErrorCapture={handleContentError}>
           <header><p className="eyebrow">{source?.title || "已保存内容"}</p><h1>{article.title}</h1>{(article.author || date) && <p className="reader-byline">{article.author}{article.author && date ? " · " : ""}{date}</p>}</header>
-          {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。可使用右上角 ↗ 查看原页。</span><button type="button" className="action-button" onClick={() => void loadArticle(true)}>重新读取原页</button></aside>}
+          {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。{article.canBrowseOriginal ? "点击「重新读取原页」可在这里打开网页。" : "可使用右上角 ↗ 查看原页。"}</span><button type="button" className="action-button" onClick={() => {
+            if (!article.canBrowseOriginal) return void loadArticle(true);
+            resetDocumentInteractions();
+            setBrowsingEntry(entry.id);
+          }}>重新读取原页</button></aside>}
           {article.contentMode === "source_summary" && <aside className="reader-content-notice" role="note">正在显示知乎关注动态中已收集的内容摘要。该原页当前拒绝应用内读取；请使用右上角 ↗ 查看完整原文。</aside>}
           <div>
               {article.coverImageUrl && !article.document?.cover && <button type="button" className="reader-cover-button" onClick={(event) => {

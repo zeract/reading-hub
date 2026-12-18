@@ -80,7 +80,20 @@ export class ArticleReader {
   /** A user opening a saved excerpt permits one public HTML read. No renderer
    * navigation, Feed refetch, or fallback can count as a recovered original. */
   async readOriginalOnce(entry: Entry, signal: AbortSignal): Promise<ReaderArticle> {
-    const result = await this.readStatic(entry, entry.url, { signal });
+    return this.requireOriginal(entry, await this.readStatic(entry, entry.url, { signal }));
+  }
+
+  /** User-selected, already loaded public document. Never refetch the URL. */
+  async importVisibleOriginal(entry: Entry, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {
+    throwIfAborted(signal);
+    if (page.url !== assertPublicUrl(entry.url).href || Buffer.byteLength(page.html) > 8_000_000) throw new ArticleContentUnavailableError();
+    assertAnswerNavigation(entry.url, page.url);
+    const result = await this.extractWithMathFallback(page.html, page.url, entry, { signal });
+    throwIfAborted(signal);
+    return this.requireOriginal(entry, result);
+  }
+
+  private requireOriginal(entry: Entry, result: ExtractedArticle | undefined): ReaderArticle {
     if (!result || result.textLength < MIN_STATIC_ARTICLE_LENGTH || !result.article.document ||
       !sameCanonicalUrl(result.article.url, entry.url) || feedDocumentMode(result.article.document, entry.url) === "feed_excerpt") {
       throw new ArticleContentUnavailableError();
@@ -346,7 +359,7 @@ function readerHttpOptions(base: Omit<PublicRequestOptions, "signal"> | undefine
  * it never reaches back to the blocked origin or treats the summary as a full
  * article.
  */
-function createFeedSummaryArticle(entry: Entry, source?: Source): ReaderArticle | undefined {
+export function createFeedSummaryArticle(entry: Entry, source?: Source): ReaderArticle | undefined {
   const rawSummary = entry.summary;
   if (source?.kind !== "rss" || !rawSummary) return undefined;
   return createSummaryArticle(entry, rawSummary, "feed_summary");

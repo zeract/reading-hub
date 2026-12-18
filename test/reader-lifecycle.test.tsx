@@ -72,6 +72,49 @@ describe("successful reading lifecycle", () => {
     expect(container.textContent).toContain("Loaded article content");
   });
 
+  it("only imports the visible original on Save, keeping the local excerpt after a refused save", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const originalPage = vi.fn(async (): Promise<ReaderArticle | undefined> => undefined);
+    Object.assign(window.reader, { originalPage });
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_excerpt",
+      canBrowseOriginal: true, contentHtml: "<p>Retained opening</p>" } });
+    await render();
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    await click(".reader-content-notice button");
+    expect(originalPage).toHaveBeenCalledTimes(1);
+    expect(originalPage).toHaveBeenCalledWith("open", card.id, expect.any(String), expect.any(Object));
+    expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(true);
+    originalPage.mockRejectedValueOnce(new Error("403"));
+    await click(".inline-original .primary-action");
+    expect(container.textContent).toContain("未保存");
+    await click(".inline-original .action-button");
+    expect(container.textContent).toContain("Retained opening");
+    expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(false);
+    await click(".reader-content-notice button");
+    originalPage.mockResolvedValueOnce(article);
+    await click(".inline-original .primary-action");
+    expect(container.textContent).toContain("Loaded article content");
+    expect(container.querySelector(".inline-original")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the isolated page on selection change and ignores a late save", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    let finish!: (article: ReaderArticle) => void;
+    const originalPage = vi.fn(async (action: string) => action === "save" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
+    Object.assign(window.reader, { originalPage });
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_summary", canBrowseOriginal: true } })
+      .mockResolvedValueOnce({ kind: "article", article: { ...article, entryId: "two", contentHtml: "<p>Second entry</p>" } });
+    await render();
+    await act(async () => container.querySelector<HTMLButtonElement>(".reader-content-notice button")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".inline-original .primary-action")!.click());
+    await render({ ...card, id: "two" });
+    expect(originalPage).toHaveBeenLastCalledWith("close", card.id, expect.any(String));
+    await act(async () => finish(article));
+    expect(container.textContent).toContain("Second entry");
+    expect(container.textContent).not.toContain("Loaded article content");
+  });
+
   it("labels a saved Zhihu summary without presenting it as Feed content", async () => {
     read.mockResolvedValue({ kind: "article", article: { ...article, contentMode: "source_summary", contentHtml: "<p>知乎动态摘要</p>" } });
     await render();

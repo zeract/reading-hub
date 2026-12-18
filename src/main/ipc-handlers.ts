@@ -1,3 +1,4 @@
+import { InlineOriginalPages, originalBounds } from "./inline-original";
 import { readerPresentation } from "../shared/reader-presentation";
 import { readerImageDiagnostic } from "./reader-image-retry";
 import { parseRewriteSettings } from "../shared/rewrite";
@@ -48,6 +49,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
   // stale renderer cannot cancel another window's AI turn by guessing an id.
   const aiStreamControllers = new Map<number, Map<string, AbortController>>();
   const foregroundRequests = new WindowRequestScope();
+  const originals = new InlineOriginalPages(articles, http?.robots);
   const observers = new Map<number, LibraryObserver>();
   function releaseObserver(observer: LibraryObserver): void {
     if (observers.get(observer.id) !== observer) return;
@@ -146,6 +148,12 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
 
   handle(IPC_CHANNELS.entry.listPage, (_event, query: unknown) => database.listEntryPage(parseEntryPageQuery(query)));
   handle(IPC_CHANNELS.entry.counts, () => database.getLibraryCounts());
+  handle(IPC_CHANNELS.entry.originalPage, (event, action: unknown, rawId: unknown, request: unknown, bounds: unknown) => {
+    const entryId = requireEntityId(rawId);
+    const id = requireText(request, "原网页请求标识无效。", 160);
+    if (action === "open") return originals.open(event.sender, id, findEntry(database, entryId), originalBounds(bounds));
+    return originals.action(event.sender, id, entryId, action, bounds);
+  });
   handle(IPC_CHANNELS.entry.readContent, (event, entryId: unknown, rawRequestId: unknown, rawRefresh?: unknown) => {
     const entry = findEntry(database, requireEntityId(entryId));
     const requestId = requireText(rawRequestId, "正文请求标识无效。", 160);
@@ -158,7 +166,11 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     const refresh = rawRefresh === undefined ? false : requireBoolean(rawRefresh, "重新读取参数无效。");
     return readerRequestResult(foregroundRequests.run(event.sender, async (signal) => {
       try {
-        return { kind: "article" as const, article: readerPresentation(await articles.read(entry, database.getSource(entry.sourceId), { signal, refresh })) };
+        const article = readerPresentation(await articles.read(entry, database.getSource(entry.sourceId), { signal, refresh }));
+        if (article.contentMode === "feed_excerpt" || article.contentMode === "feed_summary") {
+          article.canBrowseOriginal = Boolean(await articles.visibleOriginalVersion(entry));
+        }
+        return { kind: "article" as const, article };
       } catch (error) {
         throwIfAborted(signal);
         if (!(error instanceof RobotsDisallowedError)) throw error;
@@ -285,7 +297,9 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     // handlers here turns normal shutdown into "No handler registered".
     // The closing check prevents every late call from reaching closed services.
     foregroundRequests.close();
+    originals.close();
     await Promise.allSettled([...pending]);
+    await originals.shutdown();
   };
 }
 

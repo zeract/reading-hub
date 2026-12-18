@@ -418,6 +418,8 @@ export interface ReaderLanguageVariant {
 export interface ReaderArticle {
   /** Present when reading a durable local snapshot. */
   savedAt?: number;
+  /** Host-derived for the visible reader only. Never persisted. */
+  canBrowseOriginal?: boolean;
   /** Transient sanitized import, used only to finish pre-document-model checkpoints. */
   importHtml?: string;
   document?: import("./article-document").ArticleDocument;

@@ -15,6 +15,7 @@ import type {
   OpmlImportResult,
   ProbeResult,
   ReaderLanguageReadResult,
+  ReaderArticle,
   Source,
   SourceCollectionSettings,
   SourceFacet,
@@ -53,6 +54,7 @@ export const IPC_CHANNELS = {
     readLanguageVariant: "entry:read-language-variant",
     cancelRead: "entry:cancel-read",
     openEmbedded: "entry:open-embedded",
+    originalPage: "entry:original-page",
     loadImage: "entry:load-image",
     loadVideo: "entry:load-video",
     cancelVideo: "entry:cancel-video",
@@ -86,6 +88,9 @@ export const IPC_CHANNELS = {
 export type SourceSyncResult = { inserted: number; source: Source };
 export type PendingPreview = Awaited<ReturnType<ReaderApi["previewSource"]>>;
 
+export type OriginalPageBounds = { x: number; y: number; width: number; height: number };
+export type OriginalPageAction = "open" | "position" | "save" | "close";
+
 /** Renderer-safe surface exposed by preload through `window.reader`. */
 export interface ReaderApi {
   getArticleRewrite(entryId: string,metadataOnly?:boolean): Promise<ArticleRewrite | undefined>;
@@ -116,6 +121,7 @@ export interface ReaderApi {
   /** Opens only a language URL declared by the currently loaded article. */
   readEntryLanguageVariant(id: string, url: string, requestId: string, inlineLanguage?: string): Promise<ReaderLanguageReadResult>;
   cancelEntryRead(requestId: string): Promise<void>;
+  originalPage(action: OriginalPageAction, entryId: string, requestId: string, bounds?: OriginalPageBounds): Promise<ReaderArticle | undefined>;
   openEmbeddedEntry(id: string): Promise<void>;
   loadArticleVideo(id: string, url: string, requestId: string): Promise<{ bytes: Uint8Array; contentType: string }>;
   cancelArticleVideo(requestId: string): Promise<void>;

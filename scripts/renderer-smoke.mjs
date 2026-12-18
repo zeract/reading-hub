@@ -36,6 +36,7 @@ let readRequested;
 let contentReadRequests = 0;
 let feedFallbackOnce = true;
 let excerptChecks = 0;
+const inlineActions = [];
 const cancelledReads = new Set();
 let aiRequests = 0;
 let aiMode = "complete";
@@ -122,6 +123,9 @@ const savedShellBlock = '<pre><code class="language-bash">' + shellLines.map((li
   return '<span><a href="' + href + '">' + href + '</a><span>' + line + '</span></span>';
 }).join("\n") + "</code></pre>";
 database.rewrites.configure({ provider: "deepseek", model: "fixture-rewrite", effort: "default" });
+function readableFixture(id) {
+  return { entryId: id, url: `https://example.com/${id}`, title: "Readable fixture", renderProfile: "standard", activeLanguage: "zh", languageVariants: ["zh", "en"].map(language => ({ url: `https://example.com/${id}`, language, inlineLanguage: language, label: language === "zh" ? "中文" : "English" })), contentHtml: '<p>This is a deterministic reader fixture.</p><div class="reader-video"><video controls preload="none" data-reader-video-sources="[&quot;https://fixture.invalid/video.webm&quot;]"></video><button class="action-button" data-reader-video-load>加载视频</button><span role="status" class="reader-video-status"></span><a href="https://example.com/success">在原文中观看视频</a></div><img src="https://fixture.invalid/body.gif" alt="Deterministic failed image" data-reader-zoomable="true" tabindex="0">' + diagramHtml };
+}
 const channels = [
   ["rewrite:get", (_event,id,metadataOnly) => database.rewrites.get(id,metadataOnly)],
   ["rewrite:settings", () => database.rewrites.settings()],
@@ -264,6 +268,10 @@ const channels = [
   ["entry:load-video", () => { videoLoads++; throw new Error("Synthetic video failure"); }],
   ["entry:cancel-video", () => undefined],
   ["entry:cancel-read", (_event, requestId) => { cancelledReads.add(requestId); }],
+  ["entry:original-page", (_event, action, id, token) => {
+    inlineActions.push({ action, id, token });
+    if (action === "save") return readableFixture(id);
+  }],
   ["entry:read-content", (_event, id, requestId, refresh) => {
     contentReadRequests++;
     assert(typeof requestId === "string" && requestId.startsWith("read-"), "Read IPC must carry an opaque request id.");
@@ -272,9 +280,9 @@ const channels = [
     if (refresh === "recover-excerpt") { excerptChecks++; return {kind:"unchanged"}; }
     if (feedFallbackOnce) {
       feedFallbackOnce = false;
-      return { kind: "article", article: { entryId: id, url: `https://example.com/${id}`, title: "Readable fixture", renderProfile: "standard", contentMode: "feed_excerpt", savedAt: 1, contentHtml: "<p>Feed supplied body while the original is unavailable.</p>" } };
+      return { kind: "article", article: { entryId: id, url: `https://example.com/${id}`, title: "Readable fixture", renderProfile: "standard", contentMode: "feed_excerpt", canBrowseOriginal: true, savedAt: 1, contentHtml: "<p>Feed supplied body while the original is unavailable.</p>" } };
     }
-    return { kind: "article", article: { entryId: id, url: `https://example.com/${id}`, title: "Readable fixture", renderProfile: "standard", activeLanguage: "zh", languageVariants: ["zh", "en"].map(language => ({ url: `https://example.com/${id}`, language, inlineLanguage: language, label: language === "zh" ? "中文" : "English" })), contentHtml: '<p>This is a deterministic reader fixture.</p><div class="reader-video"><video controls preload="none" data-reader-video-sources="[&quot;https://fixture.invalid/video.webm&quot;]"></video><button class="action-button" data-reader-video-load>加载视频</button><span role="status" class="reader-video-status"></span><a href="https://example.com/success">在原文中观看视频</a></div><img src="https://fixture.invalid/body.gif" alt="Deterministic failed image" data-reader-zoomable="true" tabindex="0">' + diagramHtml } };
+    return { kind: "article", article: readableFixture(id) };
   }],
   ["entry:read-language-variant", (_event, id, url, requestId, inlineLanguage) => {
     assert(url === `https://example.com/${id}` && ["zh", "en"].includes(inlineLanguage), "Inline IPC must carry its approved body separately from the URL.");
@@ -497,8 +505,23 @@ async function runChecks() {
   }
   assert(contentReadRequests === fallbackReadCount, "Feed fallback must not start an automatic retry loop.");
   await evaluate("document.querySelector('.reader-content-notice button').click()");
+  await waitFor(window, "Boolean(document.querySelector('.inline-original-actions .primary-action:not(:disabled)'))");
+  for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
+    await setViewport(width, height, scale);
+    const fits = await evaluate(`(() => {
+      const actions = document.querySelector('.inline-original-actions');
+      const rect = document.querySelector('.inline-original-surface').getBoundingClientRect();
+      return !document.querySelector('.reader-scroll').getClientRects().length &&
+        actions.scrollWidth <= actions.clientWidth && rect.width > 200 && rect.height > 250 &&
+        rect.top >= actions.getBoundingClientRect().bottom && rect.right <= innerWidth+1 && rect.bottom <= innerHeight+1;
+    })()`);
+    assert(fits, `Inline page must fit below the actions at ${width} x ${scale}`);
+  }
+  assert(inlineActions[0]?.action === "open" && !inlineActions.some(item => item.action === "save"), "Navigation must not save the page.");
+  await evaluate("document.querySelector('.inline-original .primary-action').click()");
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && !document.querySelector('.reader-content-notice')");
-  assert(contentReadRequests === fallbackReadCount + 1, "Explicit recovery must make one fresh read.");
+  assert(inlineActions[0].token === inlineActions.find(item => item.action === "save")?.token, "Save must address the open page.");
+  assert(contentReadRequests === fallbackReadCount && inlineActions.filter(item => item.action === "save").length === 1, "A manual import must commit only once.");
 
   await waitFor(window, "document.querySelector('.article-body img')?.naturalWidth === 1");
   assert(imageLoads === 1, `A native body image error must invoke the proxy exactly once (observed ${imageLoads}).`);

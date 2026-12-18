@@ -12,6 +12,8 @@ export interface PageRenderOptions {
   signal?: AbortSignal;
   /** Upper bound for HTML transferred out of the isolated renderer. */
   maxBytes?: number;
+  /** A user-visible import accepts only a full HTML document. */
+  requireArticlePage?: boolean;
 }
 
 export interface RenderedPage {
@@ -60,6 +62,7 @@ export function observeRenderedPage(contents: Pick<WebContents, "on" | "removeLi
     async read(options) {
       throwIfAborted(options?.signal);
       assertSuccess();
+      if (options?.requireArticlePage && status !== 200) throw new Error("当前响应不是完整网页。");
       const capturedRevision = revision;
       const page = await readRenderedPage(contents, options);
       // Even a reload to the same URL is a different document. Its HTTP status
@@ -82,10 +85,15 @@ export async function readRenderedPage(contents: Pick<WebContents, "executeJavaS
   const request = withRequestTimeout(options?.signal, 5_000, "页面内容读取超时，请重试。");
   try {
     const snapshot: unknown = await awaitWithAbort(contents.executeJavaScriptInIsolatedWorld(DOCUMENT_WORLD_ID, [{ code: `(() => {
+      if (${Boolean(options?.requireArticlePage)} && (
+        !["text/html", "application/xhtml+xml"].includes(document.contentType) ||
+        document.querySelector('input[type="password"], input[autocomplete="one-time-code"]')
+      )) return false;
       const html = document.documentElement ? document.documentElement.outerHTML : "";
       return new Blob([html]).size <= ${maxBytes} ? { html, url: document.URL } : null;
     })()` }]), request.signal);
     throwIfAborted(request.signal);
+    if (snapshot === false) throw new Error("当前网页无法保存为公开正文。");
     if (snapshot === null) throw new RenderedPageTooLargeError(maxBytes);
     if (typeof snapshot !== "object" || !snapshot || Array.isArray(snapshot)
       || !("html" in snapshot) || typeof snapshot.html !== "string"

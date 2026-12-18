@@ -2,7 +2,7 @@ import type { CollectedArticleBody, Entry, ReaderArticle, Source } from "../shar
 import { WeightedLruCache } from "./weighted-lru-cache";
 import { isFeedDocument, isReaderSummaryContent } from "../shared/types";
 import { assertPublicUrl, canonicalizeUrl } from "../shared/url";
-import { ArticleReader, type ReaderReadOptions } from "./article-reader";
+import { ArticleReader, createFeedSummaryArticle, type ReaderReadOptions } from "./article-reader";
 import { withArticleDocument } from "./article-document";
 import { combineAbortSignals, throwIfAborted } from "./cancellation";
 import type { ReadingDatabase } from "./database";
@@ -12,6 +12,7 @@ import { readerImageFailure } from "./reader-image-retry";
 import { SharedTaskMap } from "./shared-task-map";
 import { acquisitionFailure, fallbackAcquisitionFailure } from "./article-acquisition";
 import type { StorageWorkerClient } from "./storage-worker-client";
+import type { RenderedPage } from "./rendered-document";
 import type { ReaderDiagnostic } from "./reader-diagnostics";
 import type {ReaderImageResource} from '../shared/reader-image';
 
@@ -83,12 +84,38 @@ export class ArticleLibrary {
         this.wake();
         return this.reader.restoreSavedArticle(entry, saved, signal);
       }
+      // An already denied RSS card can open offline without another fetch.
+      const summary = !options?.refresh && createFeedSummaryArticle(entry, source);
+      if (summary && await this.visibleOriginalVersion(entry)) {
+        throwIfAborted(signal);
+        return this.reader.restoreSavedArticle(entry, summary, signal);
+      }
       const { article } = await this.acquire(entry, source, { ...options, signal });
       throwIfAborted(signal);
       await this.storage.call("save", entry.id, article);
       this.wake();
       // A summary response must not replace the local full body even during an explicit refresh.
       return isReaderSummaryContent(article.contentMode) ? (await this.storage.call("read", entry.id)) ?? article : article;
+    });
+  }
+
+  async visibleOriginalVersion(entry: Entry) {
+    try { if (assertPublicUrl(entry.url).protocol !== "https:") return; }
+    catch { return; }
+    const { id, sourceId, createdAt, url } = entry;
+    return this.storage.call("excerptRecoveryVersion", { id, sourceId, createdAt, url }, true);
+  }
+
+  saveVisibleOriginal(entry: Entry, version: string, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {
+    return this.work(signal, async active => {
+      const { id, sourceId, createdAt, url } = entry;
+      const article = await this.trackRead(() => this.reader.importVisibleOriginal(entry, page, active));
+      throwIfAborted(active);
+      if (!await this.storage.call("saveRecoveredOriginal", { id, sourceId, createdAt, url }, version, article, true)) {
+        throw new Error("本地文章已变化，请重新打开文章。");
+      }
+      this.wake();
+      return this.reader.restoreSavedArticle(entry, article, active);
     });
   }
 

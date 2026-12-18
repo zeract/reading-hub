@@ -108,7 +108,7 @@ export function isHtmlDocumentContentType(contentType: string): boolean {
 
 
 export class PublicHttpClient {
-  constructor(private readonly robots = new RobotsPolicy()) {}
+  constructor(readonly robots = new RobotsPolicy()) {}
 
   private readonly imageTasks = new SharedTaskMap<string>();
   private readonly imagePool = new TaskPool(4, 64);
