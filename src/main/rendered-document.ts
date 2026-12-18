@@ -1,5 +1,6 @@
 import type { WebContents } from "electron";
 import { assertPublicUrl } from "../shared/url";
+import { CREDENTIAL_INPUTS } from "./reader-conversion-errors";
 import { formatByteLimit } from "./byte-limit";
 import { awaitWithAbort, throwIfAborted, withRequestTimeout } from "./cancellation";
 
@@ -12,7 +13,7 @@ export interface PageRenderOptions {
   signal?: AbortSignal;
   /** Upper bound for HTML transferred out of the isolated renderer. */
   maxBytes?: number;
-  /** A user-visible import accepts only a full HTML document. */
+  /** Replacing local content requires a full HTML document. */
   requireArticlePage?: boolean;
 }
 
@@ -87,7 +88,7 @@ export async function readRenderedPage(contents: Pick<WebContents, "executeJavaS
     const snapshot: unknown = await awaitWithAbort(contents.executeJavaScriptInIsolatedWorld(DOCUMENT_WORLD_ID, [{ code: `(() => {
       if (${Boolean(options?.requireArticlePage)} && (
         !["text/html", "application/xhtml+xml"].includes(document.contentType) ||
-        document.querySelector('input[type="password"], input[autocomplete="one-time-code"]')
+        document.querySelector(${JSON.stringify(CREDENTIAL_INPUTS)})
       )) return false;
       const html = document.documentElement ? document.documentElement.outerHTML : "";
       return new Blob([html]).size <= ${maxBytes} ? { html, url: document.URL } : null;

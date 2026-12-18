@@ -98,12 +98,30 @@ describe("successful reading lifecycle", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it("upgrades a stored summary automatically without showing the original page", async () => {
+    const originalPage = vi.fn();
+    Object.assign(window.reader, {originalPage});
+    let finish!: (result: unknown) => void;
+    read.mockResolvedValueOnce({kind:"article", article:{...article, contentMode:"feed_summary",
+      canBrowseOriginal:true, contentHtml:"<p>Offline summary</p>"}})
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await render();
+    expect(container.textContent).toContain("Offline summary");
+    expect(container.querySelector<HTMLButtonElement>(".reader-content-notice button")?.disabled).toBe(true);
+    await act(async () => finish({kind:"article",article}));
+    expect(container.textContent).toContain("Loaded article content");
+    expect(container.querySelector(".reader-content-notice")).toBeNull();
+    expect(originalPage).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("closes the isolated page on selection change and ignores a late save", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     let finish!: (article: ReaderArticle) => void;
     const originalPage = vi.fn(async (action: string) => action === "save" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
     Object.assign(window.reader, { originalPage });
     read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_summary", canBrowseOriginal: true } })
+      .mockResolvedValueOnce({kind: "unchanged", canBrowseOriginal: true})
       .mockResolvedValueOnce({ kind: "article", article: { ...article, entryId: "two", contentHtml: "<p>Second entry</p>" } });
     await render();
     await act(async () => container.querySelector<HTMLButtonElement>(".reader-content-notice button")!.click());

@@ -43,7 +43,7 @@ else {
       void (async () => {
         try {
           if (typeof m.url !== "string" || !Number.isSafeInteger(m.maxBytes) || (m.maxBytes as number) < 1 || (m.maxBytes as number) > 8_000_000) throw new Error("无效渲染请求。");
-          const page = await renderer.render(assertPublicUrl(m.url).toString(), { maxBytes: m.maxBytes as number });
+          const page = await renderer.render(assertPublicUrl(m.url).toString(), { maxBytes: m.maxBytes as number, requireArticlePage: m.requireArticlePage === true });
           await send({ type: "result", ...page });
         } catch (error) {
           await send({ type: "error", error: encodeRenderError(error) }).catch(() => undefined);

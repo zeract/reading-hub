@@ -10,7 +10,7 @@ import { migrateDatabaseSchema } from "./persistence/schema";
 import { resolveDataLocation, type DataLocationResolverOptions } from "./data-location-migration";
 
 const methods = new Set<keyof ArticleStore>([
-  "read", "save", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
+  "read", "save", "acquisitionState", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
   "imageReferrer", "image", "imageBytes", "hasImage", "saveImage", "enqueue", "reconcileSource", "retryAuthentication",
   "recover", "pendingMedia", "nextAcquisition", "nextAcquisitionRetry", "beginMedia", "beginAcquisition",
   "finishAcquisition", "finishMedia", "retryTransient"

@@ -277,7 +277,7 @@ const channels = [
     assert(typeof requestId === "string" && requestId.startsWith("read-"), "Read IPC must carry an opaque request id.");
     if (pauseRead) return new Promise((resolve) => { pendingRead = { requestId, resolve }; readRequested?.(); });
     if (id === "failure") throw new Error("Deterministic offline fixture");
-    if (refresh === "recover-excerpt") { excerptChecks++; return {kind:"unchanged"}; }
+    if (refresh === "recover-excerpt") { excerptChecks++; return {kind:"unchanged", canBrowseOriginal:true}; }
     if (feedFallbackOnce) {
       feedFallbackOnce = false;
       return { kind: "article", article: { entryId: id, url: `https://example.com/${id}`, title: "Readable fixture", renderProfile: "standard", contentMode: "feed_excerpt", canBrowseOriginal: true, savedAt: 1, contentHtml: "<p>Feed supplied body while the original is unavailable.</p>" } };
@@ -496,6 +496,7 @@ async function runChecks() {
   await evaluate("document.querySelector('[aria-label=\"在应用内阅读：Readable fixture\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && Boolean(document.querySelector('.entry-card.read'))");
 
+  await waitFor(window, "Boolean(document.querySelector('.reader-content-notice button:not(:disabled)'))");
   assert(excerptChecks === 1, "Opening a saved excerpt must request one upgrade after the initial reads.");
   const fallbackReadCount = contentReadRequests;
   for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {

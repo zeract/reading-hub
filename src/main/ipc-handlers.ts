@@ -25,7 +25,7 @@ import {
   requireEntityId,
   requireText
 } from "./ipc-validation";
-import { RobotsDisallowedError } from "./robots";
+import { RobotsDisallowedError, RobotsUnreachableError } from "./robots";
 
 type LibraryObserver = { id: number; sender: Electron.WebContents; onDestroyed(): void };
 
@@ -160,6 +160,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     if (rawRefresh === "recover-excerpt") {
       return readerRequestResult(foregroundRequests.run(event.sender, async signal => {
         const article = await articles.recoverExcerpt(entry, signal);
+        if (article === "manual") return { kind: "unchanged" as const, canBrowseOriginal: true };
         return article ? { kind: "article" as const, article: readerPresentation(article) } : { kind: "unchanged" as const };
       }, `read:${requestId}`));
     }
@@ -173,7 +174,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
         return { kind: "article" as const, article };
       } catch (error) {
         throwIfAborted(signal);
-        if (!(error instanceof RobotsDisallowedError)) throw error;
+        if (!(error instanceof RobotsDisallowedError) || error instanceof RobotsUnreachableError) throw error;
         await inAppArticleViewer.open(entry.url, entry.title, signal);
         return { kind: "embedded" as const };
       }

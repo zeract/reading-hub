@@ -38,7 +38,7 @@ function fixture(file = ":memory:", generic = false) {
   const library = new ArticleLibrary(db, reader, transport);
   const registry = new ConnectorRegistry(); registry.register(generic ? new GenericConnector(transport, renderer) : new RssConnector(transport));
   const sync = new SyncManager(db, registry, undefined, undefined, library);
-  return { db, source, state, http, transport, reader, library, sync, async close() { await sync.close(); await library.close(); db.close(); } };
+  return { db, source, state, http, transport, reader, renderer, library, sync, async close() { await sync.close(); await library.close(); db.close(); } };
 }
 
 it.each([false, true])("saves supplied Feed documents atomically for RSS and declared generic feeds (generic=%s)", async generic => {
@@ -642,5 +642,81 @@ it("supports a 403 card without a document only for explicit saving and rejects 
     await expect(save()).rejects.toThrow("本地文章已变化");
     expect(f.db.articles.read(entry.id)).toBeUndefined();
     expect(f.db.getEntry(entry.id)).toBeUndefined();
+  } finally { await f.close(); }
+});
+
+it.each(["shell", "continued", "summary"])("automatically hydrates a public %s after a past denial and commits before returning", async kind => {
+  const f = fixture();
+  try {
+    const entry = await rejectedExcerpt(f);
+    if (kind === "summary") {
+      (f.db as any).db.prepare("DELETE FROM article_documents WHERE entry_id=?").run(entry.id);
+      entry.summary = "An opening paragraph from the public RSS item.";
+    }
+    const opening = kind === "continued"
+      ? '<article><p>' + "Long incomplete introduction. ".repeat(30) + '</p><a href="' + entry.url + '">[...]</a></article>'
+      : '<html><body><div id="root"></div></body></html>';
+    f.http.getText.mockResolvedValue({url:entry.url,status:200,contentType:"text/html",text:opening} as never);
+    f.renderer.render.mockResolvedValue({url:entry.url,html:"<article>" + body + "</article>"} as never);
+    const local = await f.library.read(entry, f.source);
+    expect(local.contentMode).toBe(kind === "summary" ? "feed_summary" : "feed_excerpt");
+    expect(f.http.getText).not.toHaveBeenCalled();
+    const result = await f.library.recoverExcerpt(entry, new AbortController().signal);
+    expect(result).toMatchObject({entryId:entry.id,document:expect.anything()});
+    expect(f.http.getText).toHaveBeenCalledTimes(1);
+    expect(f.renderer.render).toHaveBeenCalledOnce();
+    expect(f.renderer.render).toHaveBeenCalledWith(entry.url,expect.objectContaining({requireArticlePage:true}));
+    expect(f.db.articles.acquisitionState(entry)).toBe("done");
+    expect(f.db.articles.read(entry.id,"",true)?.contentHtml).toContain("技术说明");
+    expect(f.db.articles.pendingMedia()).toHaveLength(2);
+    expect((await f.library.read(entry,f.source)).document).toBeDefined();
+    expect(f.http.getText).toHaveBeenCalledTimes(1);
+  } finally { await f.close(); }
+});
+
+it.each(["denied", "login", "redirect", "partial", "network"])("does not navigate after a %s response in foreground recovery", async kind => {
+  const f = fixture();
+  try {
+    const entry = await rejectedExcerpt(f);
+    if (kind === "denied") f.http.getText.mockRejectedValue(new HttpStatusError(403));
+    else if (kind === "network") f.http.getText.mockRejectedValue(new NetworkRequestError());
+    else f.http.getText.mockResolvedValue({
+      url:kind === "redirect" ? entry.url + "/other" : entry.url, status:kind === "partial" ? 206 : 200,
+      contentType:"text/html", text:'<input type="password"><article>' + body + '</article>'
+    } as never);
+    for (let visit=0;visit<2;visit++) {
+      const result = await f.library.recoverExcerpt(entry,new AbortController().signal);
+      expect(result).toBe(kind === "denied" ? "manual" : undefined);
+    }
+    expect(f.renderer.render).not.toHaveBeenCalled();
+    expect(f.http.getText).toHaveBeenCalledTimes(1);
+    expect(f.db.articles.read(entry.id)?.contentMode).toBe("feed_excerpt");
+  } finally { await f.close(); }
+});
+
+it("observes a running background acquisition without a second fetch, even if one observer cancels", async () => {
+  const f = fixture();
+  try {
+    const entry = await rejectedExcerpt(f);
+    (f.db as any).db.prepare("UPDATE article_acquisitions SET state='pending',failure=NULL WHERE entry_id=?").run(entry.id);
+    let finish!: () => void;
+    f.http.getText.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({url:entry.url,status:200,contentType:"text/html",text:"<article>"+body+"</article>"} as never);
+    }));
+    await f.library.start();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect((await f.library.read(entry, f.source)).contentMode).toBe("feed_excerpt");
+    const controller = new AbortController();
+    const first = f.library.recoverExcerpt(entry,controller.signal);
+    const next = f.library.recoverExcerpt(entry,new AbortController().signal);
+    await vi.waitFor(() => expect(f.library["acquisitionWaiters"].size).toBe(2));
+    controller.abort();
+    await expect(first).rejects.toThrow();
+    finish();
+    expect(await next).toMatchObject({entryId:entry.id,document:expect.anything()});
+    expect(f.library["acquisitionWaiters"].size).toBe(0);
+    expect(f.db.articles.hasOriginal(entry.id)).toBe(true);
+    expect(f.http.getText).toHaveBeenCalledOnce();
+    expect(f.renderer.render).not.toHaveBeenCalled();
   } finally { await f.close(); }
 });

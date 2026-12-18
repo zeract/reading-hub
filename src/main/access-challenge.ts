@@ -14,7 +14,8 @@ export function assertNoAccessChallenge(headers: Pick<Headers, "get">): void {
   if (waf === "challenge" || waf === "captcha" || mitigated === "challenge") throw new AccessChallengeError();
 }
 /** Cancel before a gateway's challenge document is loaded or executed. */
-export function observeAccessChallenges(request: Pick<WebRequest, "onHeadersReceived"> | undefined, blocked: (error: AccessChallengeError) => void): () => void {
+export function observeAccessChallenges(request: Pick<WebRequest, "onHeadersReceived"> | undefined, blocked: (error: AccessChallengeError) => void,
+  rejectHttpError?: (status: number) => void): () => void {
   request?.onHeadersReceived?.((details, callback) => {
     if (details.resourceType === "mainFrame") {
       const headers = { get: (name: string) => Object.entries(details.responseHeaders ?? {})
@@ -23,6 +24,13 @@ export function observeAccessChallenges(request: Pick<WebRequest, "onHeadersRece
       catch (error) {
         if (!(error instanceof AccessChallengeError)) throw error;
         blocked(error);
+        callback({ cancel: true });
+        return;
+      }
+      // Only background navigation opts in. Cancel before an error
+      // document can run scripts, including when the static fetch was 200.
+      if (rejectHttpError && details.statusCode >= 400) {
+        rejectHttpError(details.statusCode);
         callback({ cancel: true });
         return;
       }

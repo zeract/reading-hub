@@ -350,3 +350,19 @@ describe("public document response status", () => {
     expect(await outcome).toMatchObject({ message: "页面请求失败（HTTP 503），无法读取正文。" });
   });
 });
+
+it.each([401, 403, 429, 503])("cancels a background main-frame HTTP %s before any error document loads", async status => {
+  fixture.navigate.mockImplementationOnce(async () => {
+    const onHeaders = fixture.sessions[0].webRequest.onHeadersReceived.mock.calls[0][0];
+    const callback = vi.fn();
+    onHeaders({resourceType:"image", statusCode:status},callback);
+    expect(callback).toHaveBeenLastCalledWith({});
+    onHeaders({resourceType:"mainFrame", statusCode:status},callback);
+    expect(callback).toHaveBeenLastCalledWith({cancel:true});
+    throw new Error("ERR_BLOCKED_BY_CLIENT");
+  });
+  await expect(new IsolatedPageRenderer(robots() as never).render("https://example.com/article"))
+    .rejects.toMatchObject({name:"RenderedPageHttpError",status});
+  expect(fixture.capture).not.toHaveBeenCalled();
+  expect(fixture.windows[0].isDestroyed()).toBe(true);
+});

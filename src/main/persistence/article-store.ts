@@ -60,7 +60,7 @@ export class ArticleStore {
 
   /** A foreground read never claims the scheduled job or changes its retry budget.
    * The same guard is checked again in the transaction that upgrades the body. */
-  excerptRecoveryVersion(entry: RecoveryEntry, manual = false): string | undefined {
+  excerptRecoveryVersion(entry: RecoveryEntry, includeSummary = false): string | undefined {
     const candidate = this.db.prepare(`SELECT COALESCE(d.saved_at, -1) || ':' || s.updated_at || ':' || sub.updated_at || ':' || a.attempts AS version
       FROM entries e
       LEFT JOIN article_documents d ON d.entry_id=e.id AND d.variant=''
@@ -69,21 +69,28 @@ export class ArticleStore {
       JOIN subscriptions sub ON sub.source_id=s.id AND sub.subscribed=1
       WHERE e.id=? AND e.source_id=? AND e.created_at=? AND e.original_url=? AND (d.quality=1 OR (? AND d.entry_id IS NULL))
         AND NOT EXISTS(SELECT 1 FROM dismissed_contents WHERE canonical_identity=COALESCE(e.canonical_identity,e.canonical_url))`)
-      .get(entry.id, entry.sourceId, entry.createdAt, entry.url, Number(manual)) as { version: string } | undefined;
+      .get(entry.id, entry.sourceId, entry.createdAt, entry.url, Number(includeSummary)) as { version: string } | undefined;
     if (!candidate) return;
     const current = this.read(entry.id);
-    if (current?.contentMode === "feed_excerpt" || (manual && !current)) return candidate.version;
+    if (current?.contentMode === "feed_excerpt" || (includeSummary && !current)) return candidate.version;
   }
 
-  stopExcerptRecovery(entry: RecoveryEntry, version: string, failure: string): void {
+  acquisitionState(entry: RecoveryEntry): string | undefined {
+    const row = this.db.prepare(`SELECT a.state FROM article_acquisitions a JOIN entries e ON e.id=a.entry_id
+      WHERE e.id=? AND e.source_id=? AND e.created_at=? AND e.original_url=?`)
+      .get(entry.id, entry.sourceId, entry.createdAt, entry.url) as { state: string } | undefined;
+    return row?.state;
+  }
+
+  stopExcerptRecovery(entry: RecoveryEntry, version: string, failure: string, includeSummary = false): void {
     this.db.transaction(() => {
-      if (this.excerptRecoveryVersion(entry) === version) this.finishAcquisition(entry.id, failure);
+      if (this.excerptRecoveryVersion(entry, includeSummary) === version) this.finishAcquisition(entry.id, failure);
     })();
   }
 
-  saveRecoveredOriginal(entry: RecoveryEntry, version: string, article: ReaderArticle, manual = false): boolean {
+  saveRecoveredOriginal(entry: RecoveryEntry, version: string, article: ReaderArticle, includeSummary = false): boolean {
     if (article.entryId !== entry.id || (article.contentMode ?? "article") !== "article") return false;
-    return this.db.transaction(() => this.excerptRecoveryVersion(entry, manual) === version && this.save(entry.id, article))();
+    return this.db.transaction(() => this.excerptRecoveryVersion(entry, includeSummary) === version && this.save(entry.id, article))();
   }
 
   registerImage(entryId: string, rawUrl: string, rawReferrer: string): void {

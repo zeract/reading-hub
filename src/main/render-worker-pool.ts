@@ -87,7 +87,7 @@ export class RenderWorkerPool {
           if (!message || typeof message !== "object" || closed) return;
           const m = message as Record<string, unknown>;
           if (m.type === "ready" && !started && !settled) {
-            started = true; send({ type: "render", url, maxBytes });
+            started = true; send({ type: "render", url, maxBytes, ...(options?.requireArticlePage && { requireArticlePage: true }) });
           } else if (m.type === "policy" && started && !settled && typeof m.url === "string" && Number.isSafeInteger(m.id)) {
             try {
               await robots.assertAllowed(assertPublicUrl(m.url).toString(), { signal: request.signal });

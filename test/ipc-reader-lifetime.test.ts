@@ -12,7 +12,7 @@ import { RequestAbortedError } from "../src/main/cancellation";
 import { PublicHttpClient } from "../src/main/http";
 import { registerIpcHandlers } from "../src/main/ipc-handlers";
 import { IPC_CHANNELS } from "../src/shared/ipc";
-import { RobotsDisallowedError } from "../src/main/robots";
+import { RobotsDisallowedError, RobotsUnreachableError } from "../src/main/robots";
 import type { ApplicationServices } from "../src/main/app-services";
 class Sender extends EventEmitter {
   id = 1;
@@ -144,6 +144,13 @@ describe("reader request lifetime", () => {
     run.sender.destroy();
     finish({ title: "Late article" });
     expect(await outcome).toEqual({ kind: "cancelled" });
+    await run.drain();
+  });
+
+  it("does not show a website merely because the policy server is temporarily unavailable", async () => {
+    const run = fixture(async () => { throw new RobotsUnreachableError(); });
+    await expect(run.invoke(IPC_CHANNELS.entry.readContent)).rejects.toBeInstanceOf(RobotsUnreachableError);
+    expect(run.viewer.open).not.toHaveBeenCalled();
     await run.drain();
   });
 

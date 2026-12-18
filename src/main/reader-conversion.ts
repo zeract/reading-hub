@@ -1,3 +1,4 @@
+import { CREDENTIAL_INPUTS, INTERACTIVE_DOCUMENT } from "./reader-conversion-errors";
 import { feedDocumentMode } from "./feed-document";
 import { load } from "cheerio";
 import type { Entry, ReaderArticle } from "../shared/types";
@@ -17,6 +18,7 @@ export type ReaderConversionRequest = {
     entry: Entry;
     inlineLanguage?: string;
     legacyImport?: boolean;
+    requireArticlePage?: boolean;
 };
 export type ReaderConversionResult = ExtractedArticle | undefined;
 export interface ReaderConverter {
@@ -31,6 +33,9 @@ export async function convertReaderContent(request: ReaderConversionRequest, mat
     throwIfAborted(signal);
     const { html, url, entry } = request;
     if (request.kind === "page") {
+        if (request.requireArticlePage && /<input\b/i.test(html) && load(html)(CREDENTIAL_INPUTS).length) {
+            throw new Error(INTERACTIVE_DOCUMENT);
+        }
         const prepared = prepareReaderExtraction(html, url, entry, request.inlineLanguage);
         throwIfAborted(signal);
         if (!prepared)

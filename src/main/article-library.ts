@@ -4,7 +4,7 @@ import { isFeedDocument, isReaderSummaryContent } from "../shared/types";
 import { assertPublicUrl, canonicalizeUrl } from "../shared/url";
 import { ArticleReader, createFeedSummaryArticle, type ReaderReadOptions } from "./article-reader";
 import { withArticleDocument } from "./article-document";
-import { combineAbortSignals, throwIfAborted } from "./cancellation";
+import { awaitWithAbort, combineAbortSignals, throwIfAborted } from "./cancellation";
 import type { ReadingDatabase } from "./database";
 import type { PublicHttpClient } from "./http";
 import { ArticlePersistenceContentError, articleImageUrls, type ArticleStore } from "./persistence/article-store";
@@ -31,9 +31,10 @@ export class ArticleLibrary {
   private requested = false;
   private started = false;
   private readonly reads = new SharedTaskMap<AcquiredArticle>();
-  private readonly recoveryCooldown = new WeightedLruCache<string, number>({
-    maxEntries: 512, maxWeight: 512, weight: () => 1, expiresAt: deadline => deadline
+  private readonly recoveryCooldown = new WeightedLruCache<string, { until: number; denied?: string }>({
+    maxEntries: 512, maxWeight: 512, weight: () => 1, expiresAt: item => item.until
   });
+  private readonly acquisitionWaiters = new Set<(entryId?: string) => void>();
   private readonly activeReads = new Set<Promise<ReaderArticle>>();
   private retryTimer?: ReturnType<typeof setTimeout>;
   private initialization?: Promise<void>;
@@ -119,32 +120,69 @@ export class ArticleLibrary {
     });
   }
 
-  /** Only the visible reader invokes this, after presenting the saved excerpt.
-   * Reserve both limits before starting transport, even if the window then closes. */
-  recoverExcerpt(entry: Entry, signal: AbortSignal): Promise<ReaderArticle | undefined> {
+  /** Observe an existing job without owning or restarting it. Register before
+   * reading its state so a commit during the storage round trip cannot be lost. */
+  private async observeAcquisition(entry: Entry, signal: AbortSignal) {
+    const { id, sourceId, createdAt, url } = entry;
+    const identity = { id, sourceId, createdAt, url };
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    const notify = (completed?: string) => { if (!completed || completed === id) finish(); };
+    this.acquisitionWaiters.add(notify);
+    try {
+      const state = await this.storage.call("acquisitionState", identity);
+      throwIfAborted(signal);
+      if (state === "failed") return "failed" as const;
+      if (state === "pending" || state === "running") {
+        if (this.worker) await awaitWithAbort(done, signal);
+        if (await this.visibleOriginalVersion(entry)) return "manual" as const;
+      } else if (state !== "done") return;
+      const saved = await this.storage.call("read", id);
+      throwIfAborted(signal);
+      if (saved && !isFeedDocument(saved.contentMode) && !isReaderSummaryContent(saved.contentMode)) {
+        return this.reader.restoreSavedArticle(entry, saved, signal);
+      }
+    } finally { this.acquisitionWaiters.delete(notify); }
+  }
+
+  /** A reader opening a saved fragment can observe scheduled work, or make
+   * one rate-limited acquisition after a past 403. No background retry loop. */
+  recoverExcerpt(entry: Entry, signal: AbortSignal): Promise<ReaderArticle | "manual" | undefined> {
     return this.work(signal, async active => {
+      const observed = await this.observeAcquisition(entry, active);
+      throwIfAborted(active);
+      if (observed !== "failed") return observed;
       const { id, sourceId, createdAt, url } = entry;
       const identity = { id, sourceId, createdAt, url };
-      const version = await this.storage.call("excerptRecoveryVersion", identity);
+      const includeSummary = !!entry.summary;
+      const version = await this.storage.call("excerptRecoveryVersion", identity, includeSummary);
       throwIfAborted(active);
       if (version === undefined) return;
       const origin = assertPublicUrl(url).origin;
-      if (this.recoveryCooldown.get(id) || this.recoveryCooldown.get(origin)) return;
-      this.recoveryCooldown.set(id, Date.now() + 30 * 60_000);
-      this.recoveryCooldown.set(origin, Date.now() + 30_000);
+      const recent = this.recoveryCooldown.get(id);
+      if (recent) return recent.denied === version ? "manual" : undefined;
+      // A cooled-down origin cannot confirm a new denial for this entry.
+      if (this.recoveryCooldown.get(origin)) return;
+      const until = Date.now() + 30 * 60_000;
+      this.recoveryCooldown.set(id, { until });
+      this.recoveryCooldown.set(origin, { until: Date.now() + 30_000 });
       let article: ReaderArticle;
       try {
         article = await this.trackRead(() => this.reader.readOriginalOnce(entry, active));
       } catch (error) {
         throwIfAborted(active);
         const failure = acquisitionFailure(error);
+        if (failure === "http_403") {
+          this.recoveryCooldown.set(id, { until, denied: version });
+          return "manual";
+        }
         if (["access_challenge", "robots_disallowed", "http_401", "http_404", "http_410"].includes(failure)) {
-          await this.storage.call("stopExcerptRecovery", identity, version, failure);
+          await this.storage.call("stopExcerptRecovery", identity, version, failure, includeSummary);
         }
         return;
       }
       throwIfAborted(active);
-      if (!await this.storage.call("saveRecoveredOriginal", identity, version, article)) return;
+      if (!await this.storage.call("saveRecoveredOriginal", identity, version, article, includeSummary)) return;
       this.wake();
       return this.reader.restoreSavedArticle(entry, article, active);
     });
@@ -265,6 +303,7 @@ export class ArticleLibrary {
         if (!this.controller.signal.aborted && !this.requested) due = await this.storage.call("nextAcquisitionRetry");
       } catch { /* A stopped storage worker must not leave an unhandled timer task. */ }
       this.worker = undefined;
+      for (const notify of this.acquisitionWaiters) notify();
       if (this.controller.signal.aborted) return;
       if (this.requested) this.wake();
       else if (due !== undefined) {
@@ -303,31 +342,36 @@ export class ArticleLibrary {
       const mediaFailure = mediaResults.find(result => result.status === "rejected");
       if (mediaFailure?.status === "rejected") throw mediaFailure.reason;
       if (acquisition && !signal.aborted && await this.storage.call("beginAcquisition", acquisition)) {
-        if (await this.storage.call("hasOriginal", acquisition.entry_id)) {
-          await this.storage.call("finishAcquisition", acquisition.entry_id);
-          continue;
-        }
-        const entry = this.db.getEntry(acquisition.entry_id);
-        if (!entry) continue;
-        let acquired: AcquiredArticle;
-        try { acquired = await this.acquire(entry, this.db.getSource(entry.sourceId), { signal, priority:"background" }); }
-        catch (error) {
-          if (signal.aborted) return;
-          await this.storage.call("finishAcquisition", entry.id, acquisitionFailure(error));
-          continue;
-        }
-        throwIfAborted(signal);
-        try { await this.storage.call("save", entry.id, acquired.article); }
-        catch (error) {
-          if (!(error instanceof ArticlePersistenceContentError)) throw error;
-          await this.storage.call("finishAcquisition", entry.id,"invalid_content");
-          continue;
-        }
-        // A foreground waiter may already have saved a full original while
-        // this request was completing its Feed fallback.
-        await this.storage.call("finishAcquisition", entry.id, await this.storage.call("hasOriginal", entry.id) ? undefined : acquired.failure);
+        try { await this.acquireScheduled(acquisition.entry_id, signal); }
+        finally { for (const notify of this.acquisitionWaiters) notify(acquisition.entry_id); }
       }
     }
+  }
+
+  private async acquireScheduled(entryId: string, signal: AbortSignal): Promise<void> {
+    if (await this.storage.call("hasOriginal", entryId)) {
+      await this.storage.call("finishAcquisition", entryId);
+      return;
+    }
+    const entry = this.db.getEntry(entryId);
+    if (!entry) return;
+    let acquired: AcquiredArticle;
+    try { acquired = await this.acquire(entry, this.db.getSource(entry.sourceId), { signal, priority:"background" }); }
+    catch (error) {
+      if (signal.aborted) return;
+      await this.storage.call("finishAcquisition", entry.id, acquisitionFailure(error));
+      return;
+    }
+    throwIfAborted(signal);
+    try { await this.storage.call("save", entry.id, acquired.article); }
+    catch (error) {
+      if (!(error instanceof ArticlePersistenceContentError)) throw error;
+      await this.storage.call("finishAcquisition", entry.id,"invalid_content");
+      return;
+    }
+    // A foreground waiter may already have saved a full original while
+    // this request was completing its Feed fallback.
+    await this.storage.call("finishAcquisition", entry.id, await this.storage.call("hasOriginal", entry.id) ? undefined : acquired.failure);
   }
 
   private work<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {

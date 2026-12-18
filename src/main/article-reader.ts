@@ -77,10 +77,10 @@ export class ArticleReader {
     private readonly converter?: ReaderConverter
   ) {}
 
-  /** A user opening a saved excerpt permits one public HTML read. No renderer
-   * navigation, Feed refetch, or fallback can count as a recovered original. */
-  async readOriginalOnce(entry: Entry, signal: AbortSignal): Promise<ReaderArticle> {
-    return this.requireOriginal(entry, await this.readStatic(entry, entry.url, { signal }));
+  /** One foreground acquisition. A successful public HTML shell may need
+   * hydration. Never navigate after a failed request or fall back to the Feed. */
+  readOriginalOnce(entry: Entry, signal: AbortSignal): Promise<ReaderArticle> {
+    return this.readAtUrl(entry, undefined, entry.url, { signal }, "recover");
   }
 
   /** User-selected, already loaded public document. Never refetch the URL. */
@@ -93,17 +93,25 @@ export class ArticleReader {
     return this.requireOriginal(entry, result);
   }
 
+  private isContinuation(result: ExtractedArticle, url: string): boolean {
+    return !!result.article.document && feedDocumentMode(result.article.document, url) === "feed_excerpt";
+  }
+
   private requireOriginal(entry: Entry, result: ExtractedArticle | undefined): ReaderArticle {
     if (!result || result.textLength < MIN_STATIC_ARTICLE_LENGTH || !result.article.document ||
-      !sameCanonicalUrl(result.article.url, entry.url) || feedDocumentMode(result.article.document, entry.url) === "feed_excerpt") {
+      !sameCanonicalUrl(result.article.url, entry.url) || this.isContinuation(result, entry.url)) {
       throw new ArticleContentUnavailableError();
     }
     return result.article;
   }
 
-  private async readStatic(entry: Entry, targetUrl: string, options?: ReaderReadOptions): Promise<ExtractedArticle | undefined> {
+  private async readStatic(entry: Entry, targetUrl: string, options: ReaderReadOptions | undefined, recovering: boolean): Promise<ExtractedArticle | undefined> {
     const response = await this.http.getText(targetUrl, undefined, readerHttpOptions({ maxBytes: 8_000_000, preferHtml: true }, options?.signal));
     throwIfAborted(options?.signal);
+    if (recovering) {
+      if (response.status !== 200) throw new HttpStatusError(response.status);
+      if (!isHtmlDocumentContentType(response.contentType) || !sameCanonicalUrl(response.url, targetUrl)) throw new ArticleContentUnavailableError();
+    }
     // JSON metadata and other declared document formats are not article
     // HTML, even when their text is long enough to pass extraction scoring.
     // Keep the existing isolated-browser/Feed fallback for unavailable HTML.
@@ -112,14 +120,14 @@ export class ArticleReader {
       throw new ArticleContentUnavailableError();
     }
     assertAnswerNavigation(targetUrl, response.url);
-    const staticArticle = await awaitWithAbort(this.extractWithMathFallback(response.text, response.url, entry, options), options?.signal);
+    const staticArticle = await awaitWithAbort(this.extractWithMathFallback(response.text, response.url, entry, options, recovering), options?.signal);
     throwIfAborted(options?.signal);
     if (!staticArticle) reportReaderDiagnostic(options?.onDiagnostic, { stage: "static", reason: "no_content" });
     return staticArticle;
   }
 
   async read(entry: Entry, source?: Source, options?: ReaderReadOptions): Promise<ReaderArticle> {
-    const article=await this.readAtUrl(entry, source, entry.url, options, true);
+    const article=await this.readAtUrl(entry, source, entry.url, options, "entry");
     return article.document?article:withArticleDocument(article);
   }
 
@@ -129,7 +137,7 @@ export class ArticleReader {
 
   async readLanguageVariant(entry: Entry, source: Source | undefined, rawUrl: string, options?: ReaderReadOptions): Promise<ReaderArticle> {
     const { variant, cached } = this.assertLanguageVariant(entry.id, rawUrl, options?.inlineLanguage);
-    const article=await this.readAtUrl(entry, source, variant.url, options, false, cached.variants);
+    const article=await this.readAtUrl(entry, source, variant.url, options, "language", cached.variants);
     return article.document?article:withArticleDocument(article);
   }
 
@@ -149,22 +157,29 @@ export class ArticleReader {
     source: Source | undefined,
     targetUrl: string,
     options: ReaderReadOptions | undefined,
-    allowFeedFallback: boolean,
+    purpose: "entry" | "language" | "recover",
     knownLanguageVariants: ReaderLanguageVariant[] = []
   ): Promise<ReaderArticle> {
     throwIfAborted(options?.signal);
+    const recovering = purpose === "recover";
+    const allowFeedFallback = purpose === "entry";
     let staticArticle: ExtractedArticle | undefined;
     let staticFailure: unknown;
     const usesZhihuSession = source?.kind === "zhihu_follow" && Boolean(this.renderWithZhihuSession);
     throwIfAborted(options?.signal);
     if (!usesZhihuSession) {
       try {
-        staticArticle = await this.readStatic(entry, targetUrl, options);
-        if (staticArticle && staticArticle.textLength >= MIN_STATIC_ARTICLE_LENGTH) return this.rememberLanguageVariants(entry.id, staticArticle.article, knownLanguageVariants, options?.signal);
+        staticArticle = await this.readStatic(entry, targetUrl, options, recovering);
+        // A self-referencing continuation is still an excerpt even if long.
+        if (staticArticle && this.isContinuation(staticArticle, targetUrl)) staticArticle = undefined;
+        if (staticArticle && staticArticle.textLength >= MIN_STATIC_ARTICLE_LENGTH) {
+          return recovering ? this.requireOriginal(entry, staticArticle)
+            : this.rememberLanguageVariants(entry.id, staticArticle.article, knownLanguageVariants, options?.signal);
+        }
       } catch (error) {
         if (options?.signal?.aborted) throw abortError(options.signal);
         if (!(error instanceof ArticleContentUnavailableError)) reportReaderDiagnostic(options?.onDiagnostic, readerFailureDiagnostic("static", error));
-        if (error instanceof ReaderConversionUnavailableError) throw error;
+        if (recovering || error instanceof ReaderConversionUnavailableError) throw error;
         // A denied page can contain active scripts. Do not navigate a second
         // client to it. The subscription may independently supply content.
         if (error instanceof RobotsDisallowedError || error instanceof AccessChallengeError
@@ -185,17 +200,21 @@ export class ArticleReader {
     try {
       renderedPage = usesZhihuSession && this.renderWithZhihuSession
         ? await this.renderWithZhihuSession(targetUrl, options)
-        : await this.renderer.render(targetUrl, options);
+        : await this.renderer.render(targetUrl, recovering ? { signal: options?.signal, requireArticlePage: true } : options);
     } catch (error) {
       if (options?.signal?.aborted) throw abortError(options.signal);
+      if (recovering) throw error;
       renderedFailure = error;
       reportReaderDiagnostic(options?.onDiagnostic, readerFailureDiagnostic("render", error));
       // Keep a usable static article when Chromium rendering is unavailable.
     }
     throwIfAborted(options?.signal);
     if (renderedPage) assertAnswerNavigation(targetUrl, renderedPage.url);
-    const renderedArticle = renderedPage?.html ? await awaitWithAbort(this.extractWithMathFallback(renderedPage.html, renderedPage.url, entry, options), options?.signal) : undefined;
+    if (recovering && renderedPage && !sameCanonicalUrl(renderedPage.url, targetUrl)) throw new ArticleContentUnavailableError();
+    let renderedArticle = renderedPage?.html ? await awaitWithAbort(this.extractWithMathFallback(renderedPage.html, renderedPage.url, entry, options), options?.signal) : undefined;
     throwIfAborted(options?.signal);
+    if (recovering) return this.requireOriginal(entry, renderedArticle);
+    if (renderedArticle && this.isContinuation(renderedArticle, targetUrl)) renderedArticle = undefined;
     if (renderedPage && !renderedArticle) reportReaderDiagnostic(options?.onDiagnostic, { stage: "render", reason: "no_content" });
     if (renderedArticle && renderedArticle.textLength > (staticArticle?.textLength ?? 0)) {
       return this.rememberLanguageVariants(entry.id, renderedArticle.article, knownLanguageVariants, options?.signal);
@@ -338,8 +357,8 @@ export class ArticleReader {
     return result?.article;
   }
 
-  private extractWithMathFallback(html:string,pageUrl:string,entry:Entry,options?:ReaderReadOptions):Promise<ExtractedArticle|undefined> {
-    return this.convert({kind:"page",html,url:pageUrl,entry,inlineLanguage:options?.inlineLanguage,legacyImport:options?.legacyImport},options);
+  private extractWithMathFallback(html:string,pageUrl:string,entry:Entry,options?:ReaderReadOptions,requireArticlePage?:boolean):Promise<ExtractedArticle|undefined> {
+    return this.convert({kind:"page",html,url:pageUrl,entry,requireArticlePage,inlineLanguage:options?.inlineLanguage,legacyImport:options?.legacyImport},options);
   }
   private convert(input:import("./reader-conversion").ReaderConversionRequest,options?:ReaderReadOptions) {
     return this.converter ? this.converter.convert(input,options) : import("./reader-conversion").then(({convertReaderContent})=>convertReaderContent(input,this.scientificMath,options?.signal));

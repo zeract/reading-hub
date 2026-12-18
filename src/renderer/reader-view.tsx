@@ -127,6 +127,7 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
   const renderedEntryId = useRef(entry.id);
   const loadedEntryId = useRef<string | undefined>(undefined);
   const checkedExcerpt = useRef(false);
+  const [checkingOriginal, setCheckingOriginal] = useState(false);
   const autoReadEntryId = useRef<string | undefined>(undefined);
 
   // The request hook invalidates old results during render, before effect
@@ -180,15 +181,25 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
   useEffect(() => {
     if (article?.entryId !== entry.id || checkedExcerpt.current) return;
     checkedExcerpt.current = true;
-    if (browsing || rewriteVisible || article.contentMode !== "feed_excerpt" || article.savedAt === undefined) return;
+    const excerpt = article.contentMode === "feed_excerpt" && article.savedAt !== undefined;
+    const summary = article.contentMode === "feed_summary" && article.canBrowseOriginal;
+    if (browsing || rewriteVisible || (!excerpt && !summary)) return;
     const request = beginArticleRequest();
+    setCheckingOriginal(true);
     void window.reader.readEntry(entry.id, request.id, "recover-excerpt").then(result => {
-      if (!request.isCurrent() || result.kind !== "article" || result.article.entryId !== entry.id) return;
-      setArticle(readerPresentation(result.article));
+      if (!request.isCurrent()) return;
+      if (result.kind === "article" && result.article.entryId === entry.id) {
+        setArticle(readerPresentation(result.article));
+      } else if (result.kind === "unchanged") {
+        setArticle({ ...article, canBrowseOriginal: result.canBrowseOriginal });
+      }
     }).catch(() => {
-      if (request.isCurrent()) setLanguageSwitchError("未能更新原页，已保留本地节选。");
-    }).finally(request.finish);
-    return request.cancel;
+      if (request.isCurrent()) setLanguageSwitchError("未能更新原页，已保留本地内容。");
+    }).finally(() => {
+      if (request.isCurrent()) setCheckingOriginal(false);
+      request.finish();
+    });
+    return () => { request.cancel(); setCheckingOriginal(false); };
   }, [article, entry.id, beginArticleRequest, browsing, rewriteVisible, assistantState, textSelection, imagePreview]);
 
   // Only a successfully committed article counts as reading. Failed extraction
@@ -434,11 +445,11 @@ export function ReaderView({ entry, source, onUpdateEntry, favoriteUpdating, rea
         <RewrittenArticle state={rewrite} bodyRef={articleBodyElement} bodyProps={{onErrorCapture:handleContentError,onClick:handleContentClick,onKeyDown:handleContentKeyDown,onKeyUp:captureArticleSelection,onMouseUp:captureArticleSelection}}/>
         {!rewriteVisible && !loading && article && <article key={documentId} className="reader-article" hidden={rewriteVisible} onErrorCapture={handleContentError}>
           <header><p className="eyebrow">{source?.title || "已保存内容"}</p><h1>{article.title}</h1>{(article.author || date) && <p className="reader-byline">{article.author}{article.author && date ? " · " : ""}{date}</p>}</header>
-          {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。{article.canBrowseOriginal ? "点击「重新读取原页」可在这里打开网页。" : "可使用右上角 ↗ 查看原页。"}</span><button type="button" className="action-button" onClick={() => {
+          {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。{checkingOriginal ? "" : article.canBrowseOriginal ? "点击「重新读取原页」可在这里打开网页。" : "可使用右上角 ↗ 查看原页。"}</span><button type="button" className="action-button" disabled={checkingOriginal} onClick={() => {
             if (!article.canBrowseOriginal) return void loadArticle(true);
             resetDocumentInteractions();
             setBrowsingEntry(entry.id);
-          }}>重新读取原页</button></aside>}
+          }}>{checkingOriginal ? "正在读取原页…" : "重新读取原页"}</button></aside>}
           {article.contentMode === "source_summary" && <aside className="reader-content-notice" role="note">正在显示知乎关注动态中已收集的内容摘要。该原页当前拒绝应用内读取；请使用右上角 ↗ 查看完整原文。</aside>}
           <div>
               {article.coverImageUrl && !article.document?.cover && <button type="button" className="reader-cover-button" onClick={(event) => {

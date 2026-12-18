@@ -1,12 +1,12 @@
 import { BrowserWindow, session } from "electron";
-import { observeAccessChallenges, type AccessChallengeError } from "./access-challenge";
+import { observeAccessChallenges } from "./access-challenge";
 import { assertPublicUrl } from "../shared/url";
 import { awaitWithAbort, throwIfAborted, withRequestTimeout } from "./cancellation";
 import { observeRenderResources } from "./render-resource-readiness";
 import { configureChromiumSession } from "./network";
 import { RobotsPolicy } from "./robots";
 import { createBackgroundWindow } from "./background-window";
-import { observeRenderedPage, type RenderedPageCapture, type PageRenderOptions, type RenderedPage } from "./rendered-document";
+import { RenderedPageHttpError, observeRenderedPage, type RenderedPageCapture, type PageRenderOptions, type RenderedPage } from "./rendered-document";
 import { publicRenderSessions, type RenderSessionPool } from './render-session-pool';
 
 export { RenderedPageTooLargeError } from "./rendered-document";
@@ -38,7 +38,7 @@ export class IsolatedPageRenderer implements PageRenderer {
     let capture: RenderedPageCapture | undefined;
     let resources: ReturnType<typeof observeRenderResources> | undefined;
     let failed = true;
-    let challenge: AccessChallengeError | undefined;
+    let blocked: Error | undefined;
     let disposeAccess: (() => void) | undefined;
     const stopAndDestroy = () => {
       try {
@@ -61,7 +61,8 @@ export class IsolatedPageRenderer implements PageRenderer {
       isolatedSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
       isolatedSession.setPermissionCheckHandler(() => false);
       resources = observeRenderResources(isolatedSession.webRequest);
-      disposeAccess = observeAccessChallenges(isolatedSession.webRequest, error => { challenge = error; });
+      disposeAccess = observeAccessChallenges(isolatedSession.webRequest, error => { blocked = error; },
+        status => { blocked = new RenderedPageHttpError(status); });
       window = createBackgroundWindow({
         webPreferences: {
           session: isolatedSession,
@@ -83,13 +84,14 @@ export class IsolatedPageRenderer implements PageRenderer {
       // the DOM and hydration grace period are complete, cancel remaining
       // subresources so they cannot also stall the bounded DOM snapshot.
       if (pendingResources) await stopRemainingResources(window, request.signal);
+      if (blocked) throw blocked;
       const page = await capture.read({ ...options, signal: request.signal });
       throwIfAborted(request.signal);
       failed = false;
       return page;
     } catch (error) {
       throwIfAborted(options?.signal);
-      throw challenge ?? error;
+      throw blocked ?? error;
     } finally {
       try {
         capture?.dispose();

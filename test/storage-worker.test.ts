@@ -184,6 +184,8 @@ it.each(["delete","pause","foreground","recover","visible-card"])("rechecks exce
     await worker.call("beginAcquisition",(await worker.call("nextAcquisition"))!);
     await worker.call("finishAcquisition",entry.id,"http_403");
     if (manual) expect(await worker.call("excerptRecoveryVersion",entry)).toBeUndefined();
+    expect(await worker.call("acquisitionState",entry)).toBe("failed");
+    expect(await worker.call("acquisitionState",{...entry,createdAt:entry.createdAt+1})).toBeUndefined();
     const version=await worker.call("excerptRecoveryVersion",entry,manual);
     expect(version).toBeTypeOf("string");
     if(action==="delete")db.deleteSource(source.id);

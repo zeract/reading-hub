@@ -569,7 +569,7 @@ export type ReaderArticleResult = { kind: "article"; article: ReaderArticle };
 export type ReaderReadCancelledResult = { kind: "cancelled" };
 
 /** Result of opening an entry in the app. Some sites forbid automated extraction. */
-export type ArticleReadResult = ReaderArticleResult | ReaderReadCancelledResult | { kind: "embedded" } | { kind: "unchanged" };
+export type ArticleReadResult = ReaderArticleResult | ReaderReadCancelledResult | { kind: "embedded" } | { kind: "unchanged"; canBrowseOriginal?: boolean };
 
 /** Language switches may return an article or be superseded, but never open an embedded view. */
 export type ReaderLanguageReadResult = ReaderArticleResult | ReaderReadCancelledResult;
