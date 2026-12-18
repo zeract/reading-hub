@@ -30,3 +30,32 @@ export function isEscapedDollarDelimiter(input: string, index: number): boolean 
   for (let cursor = index - 1; cursor >= 0 && input[cursor] === "\\"; cursor -= 1) slashes += 1;
   return slashes % 2 === 1;
 }
+
+/**
+ * Some web TeX uses literal underscores in text identifiers. Both local
+ * engines require an escape there. Only accept a complete plain text argument
+ * with optional escaped punctuation. Leave embedded math and commands alone.
+ * This is renderer input only, never a replacement for the source asset.
+ */
+export function normalizeTeXText(tex: string): string {
+  if (!tex.includes("_") || !tex.includes("\\text")) return tex;
+  const tokens = /%[^\r\n]*|\\(?:[A-Za-z]+|[\s\S])/g;
+  const plainGroup = /\s*\{(?:[^\\{}$%]|\\[_{}$%&# ])*\}/y;
+  let output = "", cursor = 0;
+  for (let token; (token = tokens.exec(tex));) {
+    if (token[0] === "\\verb") {
+      const start = tokens.lastIndex + Number(tex[tokens.lastIndex] === "*");
+      const end = tex.indexOf(tex[start], start + 1);
+      if (end < 0) break;
+      tokens.lastIndex = end + 1;
+      continue;
+    }
+    if (!/^\\text(?:normal|rm|sf|tt|bf|it|up|sl|sc)?$/.test(token[0])) continue;
+    plainGroup.lastIndex = tokens.lastIndex;
+    const group = plainGroup.exec(tex);
+    if (!group) continue;
+    output += tex.slice(cursor, tokens.lastIndex) + group[0].replace(/\\.|_/g, part => part === "_" ? "\\_" : part);
+    cursor = tokens.lastIndex = plainGroup.lastIndex;
+  }
+  return output + tex.slice(cursor);
+}

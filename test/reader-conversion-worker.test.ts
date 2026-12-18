@@ -103,3 +103,40 @@ it.each(["count","bytes"])("bounds waiting conversion %s before allocating addit
   await expect(client.convert({kind:"feed",html:input,url:entry.url,entry})).rejects.toBeInstanceOf(ReaderConversionUnavailableError);
  }finally{await client.close();await Promise.all(settled);}
 });
+
+it("restores only independent saved fallbacks offline without changing the snapshot or adjacent IDs", async () => {
+    const { ArticleReader } = await import("../src/main/article-reader");
+    const { articleDocumentFromHtml } = await import("../src/main/article-document");
+    const { articleDocumentHtml } = await import("../src/shared/article-document");
+    const { restoreFormulaPresentation } = await import("../src/main/saved-formulas");
+    const client = new ReaderConversionClient(file);
+    const reader = new ArticleReader({} as never, {} as never, undefined, undefined, client);
+    const tex = String.raw`\begin{array}{cc}\text{set_1} & x_i\end{array}`;
+    const document = articleDocumentFromHtml('<p>Before</p><code class="reader-math-source reader-math-source--block">' +
+      tex + '</code><p><code class="reader-math-source">\\text{a_b}+\\unknownCommandXYZ</code></p><pre><code>\\text{set_1}</code></pre>');
+    const article = { entryId:entry.id, url:entry.url, title:entry.title, renderProfile:"standard" as const, contentHtml:"", document,
+      formulaDiagnostics:{total:2, semantic:0, mathJaxScript:2, mathJaxFrame:0, text:0, display:1, rendered:0, fallback:2,
+        dropped:0, displayRendered:0, displayFallback:1, displayDropped:0, formulaRenderPolicy:"standard" as const} };
+    const original = JSON.stringify(article);
+    try {
+      const result = await reader.presentSavedArticle(entry, article);
+      expect(result.formulaDiagnostics).toMatchObject({rendered:1, fallback:1, displayFallback:0, displayRendered:1});
+      expect(result.document!.children.map(n => n.id)).toEqual(document.children.map(n => n.id));
+      expect(result.document!.children[1]).toMatchObject({type:"asset", kind:"math", tex, display:true});
+      const html = articleDocumentHtml(result.document!);
+      expect(html).toContain("reader-equation__viewport");
+      expect(html).toContain('<pre><code>\\text{set_1}</code></pre>');
+      expect(html).toContain('<code class="reader-math-source">\\text{a_b}+\\unknownCommandXYZ</code>');
+      expect(JSON.stringify(article)).toBe(original);
+      const failed = async () => { throw new Error("unavailable"); };
+      expect(await restoreFormulaPresentation(article, failed)).toBe(article);
+      const controller = new AbortController();
+      await expect(restoreFormulaPresentation(article, async () => {
+        controller.abort(new Error("left article")); return result.document;
+      }, controller.signal)).rejects.toThrow("left article");
+      let calls = 0;
+      await restoreFormulaPresentation({ ...article, formulaDiagnostics:{ ...article.formulaDiagnostics, formulaRenderPolicy:"scientific-document" } },
+        async () => { calls++; return result.document; });
+      expect(calls).toBe(0);
+    } finally { await reader.close(); }
+});

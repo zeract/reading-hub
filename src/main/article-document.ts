@@ -3,7 +3,7 @@ import {createReaderMarkdown} from '../shared/markdown';
 import {articleDocumentTags,safeDocumentAttribute,validArticleDocument,articleDocumentHtml,type ArticleDocument,type ArticleNode,type ElementNode} from '../shared/article-document';
 import {normalizeRewriteCards} from './rewrite-cards';
 import type {ReaderArticle} from '../shared/types';
-import katex from 'katex';
+import {renderReaderKaTeX} from './reader-katex';
 export {articleDocumentMarkdown} from './article-document-markdown';
 const parser=createReaderMarkdown();
 /** Called after the existing extraction/security boundary. Defensive allowlists also
@@ -39,7 +39,7 @@ export function articleDocumentFromHtml(html:string,provenance:ArticleDocument['
 }
 parser.renderer.rules.reader_math=parser.renderer.rules.reader_math_block=(tokens,i)=>{
  const t=tokens[i],display=t.type==='reader_math_block'||Boolean(t.meta?.displayMode);
- try{return katex.renderToString(t.content,{displayMode:display,throwOnError:false,trust:false,strict:'ignore',maxSize:24,maxExpand:1000});}catch{return parser.utils.escapeHtml(t.content);}
+ try{return renderReaderKaTeX(t.content,{displayMode:display,throwOnError:false,trust:false,strict:'ignore',maxSize:24,maxExpand:1000});}catch{return parser.utils.escapeHtml(t.content);}
 };
 export function articleDocumentFromMarkdown(text:string):ArticleDocument {return articleDocumentFromHtml(parser.render(text),'legacy');}
 /** Original HTML is a derived presentation, not a second editable document. */

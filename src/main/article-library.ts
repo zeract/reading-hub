@@ -83,7 +83,7 @@ export class ArticleLibrary {
       if (saved) {
         if (source?.pollingEnabled && source.subscribed !== false && source.status !== "paused") await this.storage.call("enqueue", entry.id);
         this.wake();
-        return this.reader.restoreSavedArticle(entry, saved, signal);
+        return this.reader.presentSavedArticle(entry, saved, signal);
       }
       // An already denied RSS card can open offline without another fetch.
       const summary = !options?.refresh && createFeedSummaryArticle(entry, source);
@@ -140,7 +140,7 @@ export class ArticleLibrary {
       const saved = await this.storage.call("read", id);
       throwIfAborted(signal);
       if (saved && !isFeedDocument(saved.contentMode) && !isReaderSummaryContent(saved.contentMode)) {
-        return this.reader.restoreSavedArticle(entry, saved, signal);
+        return this.reader.presentSavedArticle(entry, saved, signal);
       }
     } finally { this.acquisitionWaiters.delete(notify); }
   }
@@ -204,7 +204,7 @@ export class ArticleLibrary {
       const variant = JSON.stringify([canonicalizeUrl(url), options?.inlineLanguage ?? ""]);
       const saved = await this.storage.call("read", entry.id, variant);
       throwIfAborted(signal);
-      if (saved) return this.reader.restoreSavedArticle(entry, saved, signal);
+      if (saved) return this.reader.presentSavedArticle(entry, saved, signal);
       const load = async (sharedSignal: AbortSignal) => ({ article: await this.trackRead(() => this.reader.readLanguageVariant(entry, source, url, { ...options, signal: sharedSignal })) });
       const { article } = await (options?.onDiagnostic ? load(signal)
         : this.reads.run(JSON.stringify(["variant",entry.id,source?.id,variant]), load, signal));

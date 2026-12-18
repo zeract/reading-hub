@@ -1,3 +1,4 @@
+import { restoreFormulaPresentation } from "./saved-formulas";
 import {ReaderConversionUnavailableError} from "./reader-conversion-errors";
 import { readerFailureDiagnostic, reportReaderDiagnostic, type ReaderDiagnostic } from "./reader-diagnostics";
 import { AccessChallengeError } from "./access-challenge";
@@ -133,6 +134,14 @@ export class ArticleReader {
 
   restoreSavedArticle(entry: Entry, article: ReaderArticle, signal?: AbortSignal): ReaderArticle {
     return this.rememberLanguageVariants(entry.id, article, [], signal);
+  }
+
+  async presentSavedArticle(entry: Entry, article: ReaderArticle, signal?: AbortSignal): Promise<ReaderArticle> {
+    const presented = await restoreFormulaPresentation(article, async html => {
+      const result = await this.convert({ kind: "formulas", entry, url: article.url, html }, { signal });
+      return result?.article.document;
+    }, signal);
+    return this.restoreSavedArticle(entry, presented, signal);
   }
 
   async readLanguageVariant(entry: Entry, source: Source | undefined, rawUrl: string, options?: ReaderReadOptions): Promise<ReaderArticle> {

@@ -1,10 +1,10 @@
 import {throwIfAborted} from "./cancellation";
 import {load} from "cheerio";
 import {randomUUID} from "node:crypto";
-import katex from "katex";
+import {renderReaderKaTeX} from "./reader-katex";
 import {splitEquationRows} from "./reader-equation-rows";
 import {mergeMathMacros,katexMacros,extractMacroDeclarations,readTeXGroup,type MathMacroScope} from "./reader-math-macros";
-import {inlineDollarMathAt} from "../shared/tex";
+import {inlineDollarMathAt, normalizeTeXText} from "../shared/tex";
 import type {ReaderFormulaDiagnostics,ReaderRenderProfile,ReaderArticle} from "../shared/types";
 import {ScientificMathRenderer,type MathJaxDocumentExpression} from "./mathjax-renderer";
 import {publicDocumentUrl as safeUrl} from "./html-document-url";
@@ -825,7 +825,7 @@ function tryRenderTeX(
     // The app owns all display layout and equation tags. Rendering the KaTeX
     // core in inline mode prevents its internal `.base/.tag` implementation
     // from becoming a second, version-sensitive layout system.
-    html = katex.renderToString(tex, katexOptions);
+    html = renderReaderKaTeX(tex, katexOptions);
   } catch (error) {
     // Post-typeset DOM snapshots can retain a use of a site-local custom
     // operator while the original `\\newcommand` node is gone. Recover only
@@ -836,7 +836,7 @@ function tryRenderTeX(
     const recovered = recoverUndefinedOperatorFunction(tex, error, macros);
     if (!recovered) return undefined;
     try {
-      html = katex.renderToString(recovered, katexOptions);
+      html = renderReaderKaTeX(recovered, katexOptions);
     } catch {
       return undefined;
     }
@@ -890,7 +890,7 @@ async function tryRenderScientificMathAsync(
 function scientificFormulaRequest(item: PreparedFormula, equations: EquationIndex): MathJaxDocumentExpression {
   const metadata = equations.byToken.get(item.record.token);
   return {
-    tex: prepareEquationTeX(item.record.tex, equations.labels, { preserveNativeTags: metadata?.nativeTags === true }),
+    tex: normalizeTeXText(prepareEquationTeX(item.record.tex, equations.labels, { preserveNativeTags: metadata?.nativeTags === true })),
     displayMode: item.record.displayMode,
     macros: Object.fromEntries(item.macros)
   };

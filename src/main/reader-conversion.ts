@@ -12,7 +12,7 @@ export type ExtractedArticle = {
     textLength: number;
 };
 export type ReaderConversionRequest = {
-    kind: "page" | "feed";
+    kind: "page" | "feed" | "formulas";
     html: string;
     url: string;
     entry: Entry;
@@ -67,6 +67,12 @@ export async function convertReaderContent(request: ReaderConversionRequest, mat
             sanitized = await renderPreparedContentAsync(prepared, math, new Map(), signal);
     }
     throwIfAborted(signal);
+    if (request.kind === "formulas") {
+        // A batch of saved semantic carriers has no prose or feed metadata.
+        return { textLength: 0, article: { entryId: entry.id, url, title: entry.title, contentHtml: "",
+            renderProfile: effectiveReaderProfile("standard", sanitized.formulaRenderPolicy),
+            document: articleDocumentFromHtml(sanitized.html), formulaDiagnostics: sanitized.formulaDiagnostics } };
+    }
     const content = load(sanitized.html), textLength = normalText(content.text()).length;
     if (textLength < 24 && !content("img").length)
         return;
