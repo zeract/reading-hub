@@ -9,8 +9,8 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
   const close = useRef(onClose);
   close.current = onClose;
   const request = useRef<string | undefined>(undefined);
-  const [ready, setReady] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const saved = useRef(onSaved);
+  saved.current = onSaved;
   const [error, setError] = useState("");
   useLayoutEffect(() => {
     const host = surface.current!;
@@ -30,8 +30,10 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
         if (request.current === id) setError("原网页位置更新失败，请返回后重开。");
       });
     };
-    void window.reader.originalPage("open", entryId, id, previous).then(() => {
-      if (request.current === id) setReady(true);
+    void window.reader.originalPage("open", entryId, id, previous).then(article => {
+      if (request.current !== id) return;
+      if (article?.entryId === entryId) saved.current(article);
+      else setError("未能取得完整正文，已保留本地内容。");
     }).catch(() => {
       if (request.current === id) setError("原网页无法打开，已保留本地内容。");
     });
@@ -52,28 +54,10 @@ export function InlineOriginal({ entryId, url, onClose, onSaved }: {
     };
   }, [entryId]);
 
-  const save = async () => {
-    const id = request.current;
-    if (!id || saving) return;
-    setSaving(true);
-    setError("");
-    try {
-      const article = await window.reader.originalPage("save", entryId, id);
-      if (id !== request.current) return;
-      if (!article || article.entryId !== entryId) throw new Error();
-      onSaved(article);
-    } catch {
-      if (id === request.current) setError("未保存。请确认当前页已显示完整原文，本地内容仍保留。");
-    } finally {
-      if (id === request.current) setSaving(false);
-    }
-  };
-
   return <section className="inline-original" aria-label="隔离原网页">
     <div className="inline-original-actions">
       <button type="button" className="action-button" onClick={onClose}>返回阅读器</button>
       <span title={url}>{new URL(url).hostname}</span>
-      <button type="button" className="primary-action" disabled={!ready || saving} onClick={() => void save()}>{saving ? "保存中…" : "保存正文"}</button>
     </div>
     {error && <div role="status" className="inline-original-error">{error}</div>}
     <div ref={surface} className="inline-original-surface" />

@@ -37,6 +37,7 @@ let contentReadRequests = 0;
 let feedFallbackOnce = true;
 let excerptChecks = 0;
 const inlineActions = [];
+let finishInlinePage;
 const cancelledReads = new Set();
 let aiRequests = 0;
 let aiMode = "complete";
@@ -270,7 +271,7 @@ const channels = [
   ["entry:cancel-read", (_event, requestId) => { cancelledReads.add(requestId); }],
   ["entry:original-page", (_event, action, id, token) => {
     inlineActions.push({ action, id, token });
-    if (action === "save") return readableFixture(id);
+    if (action === "open") return new Promise(resolve => { finishInlinePage = () => resolve(readableFixture(id)); });
   }],
   ["entry:read-content", (_event, id, requestId, refresh) => {
     contentReadRequests++;
@@ -506,7 +507,7 @@ async function runChecks() {
   }
   assert(contentReadRequests === fallbackReadCount, "Feed fallback must not start an automatic retry loop.");
   await evaluate("document.querySelector('.reader-content-notice button').click()");
-  await waitFor(window, "Boolean(document.querySelector('.inline-original-actions .primary-action:not(:disabled)'))");
+  await waitFor(window, "Boolean(document.querySelector('.inline-original-actions .action-button'))");
   for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
     await setViewport(width, height, scale);
     const fits = await evaluate(`(() => {
@@ -518,11 +519,12 @@ async function runChecks() {
     })()`);
     assert(fits, `Inline page must fit below the actions at ${width} x ${scale}`);
   }
-  assert(inlineActions[0]?.action === "open" && !inlineActions.some(item => item.action === "save"), "Navigation must not save the page.");
-  await evaluate("document.querySelector('.inline-original .primary-action').click()");
+  assert(inlineActions[0]?.action === "open", "Only an explicit request may open the page.");
+  assert(await evaluate("document.querySelectorAll('.inline-original button').length === 1 && !document.querySelector('.inline-original .primary-action')"), "Only the return button should remain.");
+  finishInlinePage();
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && !document.querySelector('.reader-content-notice')");
-  assert(inlineActions[0].token === inlineActions.find(item => item.action === "save")?.token, "Save must address the open page.");
-  assert(contentReadRequests === fallbackReadCount && inlineActions.filter(item => item.action === "save").length === 1, "A manual import must commit only once.");
+  assert(contentReadRequests === fallbackReadCount && inlineActions.filter(item => item.action === "open").length === 1, "Opening the document must suffice for import.");
+  assert(inlineActions.every(item => item.token === inlineActions[0].token && ["open", "position", "close"].includes(item.action)), "No separate save IPC should be needed.");
 
   await waitFor(window, "document.querySelector('.article-body img')?.naturalWidth === 1");
   assert(imageLoads === 1, `A native body image error must invoke the proxy exactly once (observed ${imageLoads}).`);

@@ -72,9 +72,9 @@ describe("successful reading lifecycle", () => {
     expect(container.textContent).toContain("Loaded article content");
   });
 
-  it("only imports the visible original on Save, keeping the local excerpt after a refused save", async () => {
+  it("returns to the reader automatically when opening succeeds and keeps local content after a refusal", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-    const originalPage = vi.fn(async (): Promise<ReaderArticle | undefined> => undefined);
+    const originalPage = vi.fn(async (_action: string): Promise<ReaderArticle | undefined> => undefined);
     Object.assign(window.reader, { originalPage });
     read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_excerpt",
       canBrowseOriginal: true, contentHtml: "<p>Retained opening</p>" } });
@@ -84,15 +84,14 @@ describe("successful reading lifecycle", () => {
     expect(originalPage).toHaveBeenCalledTimes(1);
     expect(originalPage).toHaveBeenCalledWith("open", card.id, expect.any(String), expect.any(Object));
     expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(true);
-    originalPage.mockRejectedValueOnce(new Error("403"));
-    await click(".inline-original .primary-action");
-    expect(container.textContent).toContain("未保存");
+    expect(container.querySelector(".inline-original .primary-action")).toBeNull();
+    expect(container.textContent).toContain("已保留本地内容");
     await click(".inline-original .action-button");
     expect(container.textContent).toContain("Retained opening");
     expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(false);
-    await click(".reader-content-notice button");
     originalPage.mockResolvedValueOnce(article);
-    await click(".inline-original .primary-action");
+    await click(".reader-content-notice button");
+    expect(originalPage.mock.calls.map(args => args[0])).toEqual(["open", "close", "open", "close"]);
     expect(container.textContent).toContain("Loaded article content");
     expect(container.querySelector(".inline-original")).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
@@ -118,14 +117,13 @@ describe("successful reading lifecycle", () => {
   it("closes the isolated page on selection change and ignores a late save", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     let finish!: (article: ReaderArticle) => void;
-    const originalPage = vi.fn(async (action: string) => action === "save" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
+    const originalPage = vi.fn(async (action: string) => action === "open" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
     Object.assign(window.reader, { originalPage });
     read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_summary", canBrowseOriginal: true } })
       .mockResolvedValueOnce({kind: "unchanged", canBrowseOriginal: true})
       .mockResolvedValueOnce({ kind: "article", article: { ...article, entryId: "two", contentHtml: "<p>Second entry</p>" } });
     await render();
     await act(async () => container.querySelector<HTMLButtonElement>(".reader-content-notice button")!.click());
-    await act(async () => container.querySelector<HTMLButtonElement>(".inline-original .primary-action")!.click());
     await render({ ...card, id: "two" });
     expect(originalPage).toHaveBeenLastCalledWith("close", card.id, expect.any(String));
     await act(async () => finish(article));

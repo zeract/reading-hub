@@ -50,3 +50,27 @@ it('drains detached cleanup on shutdown and rejects further admission',async()=>
   await expect(pool.acquire(signal())).rejects.toThrow('正在退出');
   finish();await cleaning;await closing;expect(closed).toBe(true);
 });
+it("waits for a detached document to be destroyed before clearing storage or lending the session", async () => {
+  const pool = new RenderSessionPool(1), first = await pool.acquire(signal());
+  let destroy!: () => void;
+  const cleaning = first.release(new Promise<void>(resolve => { destroy = resolve; }));
+  const waiting = pool.acquire(signal());
+  await vi.advanceTimersByTimeAsync(300);
+  expect(first.session.clearStorageData).not.toHaveBeenCalled();
+  destroy();
+  await cleaning;
+  const next = await waiting;
+  expect(next.session).toBe(first.session);
+  expect(first.session.clearStorageData).toHaveBeenCalledOnce();
+  await next.release();
+  await pool.close();
+});
+it("quarantines a session if the document never finishes closing", async () => {
+  const pool = new RenderSessionPool(1), lease = await pool.acquire(signal());
+  const failure = expect(lease.release(new Promise<void>(() => {}))).rejects.toThrow("未能安全清理");
+  await vi.advanceTimersByTimeAsync(5000);
+  await failure;
+  expect(lease.session.clearStorageData).not.toHaveBeenCalled();
+  await expect(pool.acquire(signal())).rejects.toThrow("未能安全清理");
+  await pool.close();
+});

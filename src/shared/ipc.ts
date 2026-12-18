@@ -89,7 +89,7 @@ export type SourceSyncResult = { inserted: number; source: Source };
 export type PendingPreview = Awaited<ReturnType<ReaderApi["previewSource"]>>;
 
 export type OriginalPageBounds = { x: number; y: number; width: number; height: number };
-export type OriginalPageAction = "open" | "position" | "save" | "close";
+export type OriginalPageAction = "open" | "position" | "close";
 
 /** Renderer-safe surface exposed by preload through `window.reader`. */
 export interface ReaderApi {

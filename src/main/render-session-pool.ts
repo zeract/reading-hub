@@ -31,11 +31,14 @@ export class RenderSessionPool {
       throw error;
     }
     let cleanup: Promise<void> | undefined;
-    const clean = () => {
+    const clean = (destroyed?: Promise<void>) => {
       if (cleanup) return cleanup;
       cleanup = (async () => {
         const timeout = withRequestTimeout(undefined, 5000, CLEANUP_ERROR);
         try {
+          // WebContents.close() can return before the native document is gone.
+          // Keep the lease and its cleanup deadline until it stops using storage.
+          if (destroyed) await awaitWithAbort(destroyed, timeout.signal);
           await awaitWithAbort(Promise.all([
             isolated.clearStorageData(), isolated.clearCache(),
             isolated.clearAuthCache(), isolated.closeAllConnections()

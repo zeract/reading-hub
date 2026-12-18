@@ -49,53 +49,84 @@ async function run() {
   }));
   await lease.release();
   const bounds = { x: 420, y: 120, width: 480, height: 450 };
-  const save = token => pages.action(owner, token, id, "save");
   async function open(token) {
-    await pages.open(owner, token, entry, bounds);
-    const view = pages.current.view, contents = view.webContents;
-    for (let i = 0; i < 100 && (contents.isLoadingMainFrame() || contents.getURL() !== url); i++) await delay(30);
-    assert.equal(contents.getURL(), url);
-    assert.equal(contents.getTitle(), "undefined/undefined");
-    assert.deepEqual(view.getBounds(), bounds);
-    assert.equal(db.articles.read(id).contentMode, "feed_excerpt");
-    return contents;
+    const pending = pages.open(owner, token, entry, bounds);
+    for (let i = 0; i < 100; i++) {
+      const view = pages.current?.view;
+      if (view && view.webContents.getURL() === url && !view.webContents.isLoadingMainFrame()) {
+        assert.equal(view.webContents.getTitle(), "undefined/undefined");
+        assert.deepEqual(view.getBounds(), bounds);
+        assert.equal(db.articles.read(id).contentMode, "feed_excerpt");
+        return { contents: view.webContents, pending };
+      }
+      await delay(30);
+    }
+    throw new Error("Fixture page did not load");
   }
   try {
-    const first = await open("first");
-    await assert.rejects(save("first"), /403/);
-    assert.equal(db.articles.read(id).contentMode, "feed_excerpt");
-    await pages.action(owner, "first", id, "close");
-    status = 206;
-    await open("partial");
-    await assert.rejects(save("partial"), /完整网页/);
+    for (const error of [403, 206]) {
+      status = error;
+      const {contents, pending} = await open("error");
+      assert.throws(() => pages.action(owner, "error", id, "save"), /无效/);
+      await delay(1000);
+      assert.equal(db.articles.read(id).contentMode, "feed_excerpt");
+      const destroyed = new Promise(resolve => contents.once("destroyed", resolve));
+      pages.action(owner, "error", id, "close");
+      assert.equal(await pending, undefined);
+      await destroyed;
+      assert.ok(contents.isDestroyed());
+    }
     status = 200;
     const complete = html;
     html = html.replace("<article>", '<input type="password"><article>');
-    await open("login");
-    await assert.rejects(save("login"), /公开正文/);
+    assert.equal(await (await open("login")).pending, undefined);
     html = complete;
-    const second = await open("second");
-    assert.ok(first.isDestroyed());
-    await assert.rejects(save("first"));
-    await second.executeJavaScript("history.pushState(null, '', '/other')");
-    await assert.rejects(save("second"));
-    await second.executeJavaScript("history.replaceState(null, '', '/post')");
-    await assert.rejects(pages.action(second, "second", id, "save"));
-    await pages.action(owner, "second", id, "position", { ...bounds, height: 0 });
-    await assert.rejects(save("second"));
-    await pages.action(owner, "second", id, "position", bounds);
+    const changed = await open("changed");
+    await changed.contents.executeJavaScript("history.pushState(null, '', '/other')");
+    assert.equal(await changed.pending, undefined);
+    const hidden = await open("hidden");
+    pages.action(owner, "hidden", id, "position", { ...bounds, height: 0 });
+    assert.equal(await hidden.pending, undefined);
+    const policy = await open("policy");
     allowed = false;
-    await assert.rejects(save("second"), /robots/);
+    assert.equal(await policy.pending, undefined);
     allowed = true;
+    const closed = await open("closed");
+    pages.action(owner, "closed", id, "close");
+    assert.equal(await closed.pending, undefined);
     assert.equal(db.articles.hasOriginal(id), false);
-    const result = await save("second");
+
+    // Invalidate the captured document while conversion is still pending.
+    const convert = reader.importVisibleOriginal.bind(reader);
+    let started, release;
+    const converting = new Promise(resolve => { started = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    reader.importVisibleOriginal = async (...args) => {
+      const converted = await convert(...args);
+      started();
+      await gate;
+      return converted;
+    };
+    const stale = await open("stale");
+    await converting;
+    await stale.contents.executeJavaScript("history.pushState(null, '', '/other')");
+    release();
+    assert.equal(await stale.pending, undefined);
+    assert.equal(db.articles.hasOriginal(id), false);
+    reader.importVisibleOriginal = convert;
+
+    const final = await open("public");
+    pages.action(owner, "stale", id, "close");
+    pages.action(final.contents, "public", id, "close");
+    pages.action(owner, "public", "wrong-entry", "close");
+    const result = await final.pending;
     assert.ok(result.document);
     assert.equal(db.articles.hasOriginal(id), true);
     assert.match(db.articles.read(id, "", true).contentHtml, /controlled test/);
     assert.doesNotMatch(JSON.stringify(result.document), /document.title/);
     assert.equal(pages.current, undefined);
     assert.equal(parent.contentView.children.length, 0);
-    console.log("Inline original 403, isolated 200, manual save and close passed.");
+    console.log("Inline refusal, cancellation, navigation invalidation and automatic import passed.");
   } finally {
     pages.close();
     await pages.shutdown();
