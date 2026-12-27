@@ -1,20 +1,34 @@
 import { decodeRewriteResult } from "../rewrite-document";
+import { ArticlePersistenceContentError } from "../library-write-contract";
 import type Database from "better-sqlite3";
 import { load } from "cheerio";
 import { articleDocumentHtml, articleDocumentImageUrls, validArticleDocument } from "../../shared/article-document";
 import { assertPublicUrl } from "../../shared/url";
 import { feedDocumentMode } from "../feed-document";
 import { isFeedDocument, isReaderSummaryContent, type Entry, type ReaderArticle } from "../../shared/types";
-import { acquisitionRetryAt, TRANSIENT_ACQUISITION_FAILURES } from "../article-acquisition-policy";
+import { acquisitionRetryAt, isAcquisitionDenied, TRANSIENT_ACQUISITION_FAILURES } from "../article-acquisition-policy";
 import type {ReaderImageResource} from '../../shared/reader-image';
 
 export type MediaRecord = { entry_id: string; url: string; referrer: string; state: string; attempts: number };
 type RecoveryEntry = Pick<Entry, "id" | "sourceId" | "createdAt" | "url">;
+export type DocumentVersion = { quality: number; savedAt: number; subscription: number; kind: string; eligible: number };
+function sameSource(a: DocumentVersion, b: DocumentVersion): boolean {
+  return a.subscription === b.subscription && a.kind === b.kind && a.eligible === b.eligible;
+}
+// Saved links have no polling cycle. They still own a one-time acquisition.
+// Keep selection, retry deadlines and the atomic claim on identical eligibility.
+const ACTIVE_OWNER = "sub.subscribed=1 AND s.status<>'paused' AND (s.polling_enabled=1 OR s.kind='manual')";
+const VISIBLE_OWNER = "NOT EXISTS(SELECT 1 FROM dismissed_contents WHERE canonical_identity=COALESCE(e.canonical_identity,e.canonical_url))";
+const ELIGIBLE = `EXISTS(SELECT 1 FROM entries e JOIN sources s ON s.id=e.source_id
+  JOIN subscriptions sub ON sub.source_id=s.id
+  WHERE e.id=article_acquisitions.entry_id AND ${ACTIVE_OWNER} AND ${VISIBLE_OWNER})`;
+const DUE = `(state='pending' OR state='failed' AND next_attempt_at<=?) AND attempts<3 AND ${ELIGIBLE}`;
+type CommitResult = "saved" | "current" | "stale" | "unchanged";
 export type AcquisitionRecord = { entry_id: string; state: string; attempts: number };
 const MAX_DOCUMENT_BYTES = 24_000_000;
 const IMAGE_DATA = /^data:(image\/(?:svg\+xml|avif|gif|jpe?g|png|webp|x-icon|vnd\.microsoft\.icon));base64,([A-Za-z0-9+/]*={0,2})$/;
 
-export class ArticlePersistenceContentError extends Error {}
+export { ArticlePersistenceContentError };
 
 /** Documents and owned media have the same lifetime as their entry, not an LRU cache. */
 export class ArticleStore {
@@ -49,13 +63,53 @@ export class ArticleStore {
       // INSERT SELECT guards against late requests recreating deleted content.
       const result = this.db.prepare(`INSERT INTO article_documents(entry_id,variant,snapshot_json,quality,saved_at)
         SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM entries WHERE id=?)
-        ON CONFLICT(entry_id,variant) DO UPDATE SET snapshot_json=excluded.snapshot_json,quality=excluded.quality,saved_at=excluded.saved_at
+        ON CONFLICT(entry_id,variant) DO UPDATE SET snapshot_json=excluded.snapshot_json,quality=excluded.quality,
+          saved_at=MAX(excluded.saved_at,article_documents.saved_at+1)
         WHERE excluded.quality >= article_documents.quality`).run(entryId, variant, snapshot, quality, Date.now(), entryId);
       if (!result.changes) return false;
       this.reconcileMedia(entryId);
       if (!variant && quality >= 2) this.finishAcquisition(entryId);
       return true;
     })();
+  }
+
+  /** A metadata-only snapshot. No schema change or reservation survives a cancelled read. */
+  documentVersion(entry: RecoveryEntry, variant = ""): DocumentVersion | undefined {
+    return this.db.prepare(`SELECT COALESCE(d.quality,0) AS quality, COALESCE(d.saved_at,-1) AS savedAt,
+        sub.updated_at AS subscription, s.kind, (${ACTIVE_OWNER}) AS eligible
+      FROM entries e JOIN sources s ON s.id=e.source_id JOIN subscriptions sub ON sub.source_id=s.id
+      LEFT JOIN article_documents d ON d.entry_id=e.id AND d.variant=?
+      WHERE e.id=? AND e.source_id=? AND e.created_at=? AND e.original_url=?
+        AND ${VISIBLE_OWNER}`)
+      .get(variant, entry.id, entry.sourceId, entry.createdAt, entry.url) as DocumentVersion | undefined;
+  }
+
+  /** Only an explicit refresh may replace an existing original. Reading a
+   * fallback must never undo a concurrent Feed update. Recheck under the same
+   * write lock as the document, media reconciliation and task completion. */
+  commitRead(entry: RecoveryEntry, variant: string, base: DocumentVersion, article: ReaderArticle | undefined,
+    refresh: boolean, attempt?: number, failure?: string): CommitResult {
+    return this.db.transaction((): CommitResult => {
+      const current = this.documentVersion(entry, variant);
+      if (!current || (article && article.entryId !== entry.id) || !sameSource(current, base)) return "stale";
+      if (attempt !== undefined && !this.runningAttempt(entry.id, attempt)) return current.quality === 2 ? "current" : "stale";
+      // A link opened before its first scheduled job can already have a
+      // definitive refusal. Persist it with the fallback so that a local
+      // reopen (including after restart) cannot enqueue a second request.
+      if (attempt === undefined && !variant && current.eligible && current.quality < 2 && failure && isAcquisitionDenied(failure)) {
+        this.db.prepare(`INSERT INTO article_acquisitions(entry_id,state,failure) VALUES (?,'failed',?)
+          ON CONFLICT(entry_id) DO UPDATE SET state='failed',failure=excluded.failure,next_attempt_at=NULL
+          WHERE state='pending' OR (state='failed' AND next_attempt_at IS NOT NULL)`).run(entry.id, failure);
+      }
+      // Summary and locally restored Feed results carry no new document.
+      // Check the winner without bouncing the saved tree back over RPC.
+      if (!article || isReaderSummaryContent(article.contentMode)) {
+        return current.savedAt === base.savedAt && (!article || !current.quality) ? "unchanged" : "current";
+      }
+      if (current.quality === 2 && (!refresh || current.savedAt !== base.savedAt)) return "current";
+      if (current.quality && isFeedDocument(article.contentMode)) return "current";
+      return this.save(entry.id, article, variant) ? "saved" : "stale";
+    }).immediate();
   }
 
   /** A foreground read never claims the scheduled job or changes its retry budget.
@@ -68,7 +122,7 @@ export class ArticleStore {
       JOIN sources s ON s.id=e.source_id AND s.kind IN ('rss','generic') AND s.polling_enabled=1 AND s.status='active'
       JOIN subscriptions sub ON sub.source_id=s.id AND sub.subscribed=1
       WHERE e.id=? AND e.source_id=? AND e.created_at=? AND e.original_url=? AND (d.quality=1 OR (? AND d.entry_id IS NULL))
-        AND NOT EXISTS(SELECT 1 FROM dismissed_contents WHERE canonical_identity=COALESCE(e.canonical_identity,e.canonical_url))`)
+        AND ${VISIBLE_OWNER}`)
       .get(entry.id, entry.sourceId, entry.createdAt, entry.url, Number(includeSummary)) as { version: string } | undefined;
     if (!candidate) return;
     const current = this.read(entry.id);
@@ -228,11 +282,18 @@ export class ArticleStore {
   pendingMedia(): MediaRecord[] {
     return this.db.prepare("SELECT entry_id,url,referrer,state,attempts FROM article_media WHERE state='pending' AND attempts<3 LIMIT 4").all() as MediaRecord[];
   }
-  nextAcquisition(): AcquisitionRecord | undefined {
-    return this.db.prepare("SELECT * FROM article_acquisitions WHERE (state='pending' OR state='failed' AND next_attempt_at<=?) AND attempts<3 LIMIT 1").get(Date.now()) as AcquisitionRecord | undefined;
+  nextAcquisition(preferred?: string): AcquisitionRecord | undefined {
+    const now = Date.now();
+    if (preferred) {
+      const selected = this.db.prepare(`SELECT * FROM article_acquisitions WHERE entry_id=? AND ${DUE}`)
+        .get(preferred, now) as AcquisitionRecord | undefined;
+      if (selected) return selected;
+    }
+    return this.db.prepare(`SELECT * FROM article_acquisitions WHERE ${DUE} LIMIT 1`).get(now) as AcquisitionRecord | undefined;
   }
   nextAcquisitionRetry(): number | undefined {
-    return (this.db.prepare("SELECT MIN(next_attempt_at) AS due FROM article_acquisitions WHERE state='failed' AND attempts<3").get() as { due: number | null }).due ?? undefined;
+    return (this.db.prepare(`SELECT MIN(next_attempt_at) AS due FROM article_acquisitions
+      WHERE state='failed' AND attempts<3 AND next_attempt_at IS NOT NULL AND ${ELIGIBLE}`).get() as { due: number | null }).due ?? undefined;
   }
   beginMedia(row: MediaRecord): boolean {
     return Boolean(this.db.prepare("UPDATE article_media SET state='running',attempts=attempts+1 WHERE entry_id=? AND url=? AND state='pending'").run(row.entry_id, row.url).changes);
@@ -241,7 +302,28 @@ export class ArticleStore {
     this.db.prepare("UPDATE article_media SET state='failed',failure=? WHERE entry_id=? AND url=? AND state!='ready'").run((retryable ? "transient:" : "permanent:") + failure, row.entry_id, row.url);
   }
   beginAcquisition(row: AcquisitionRecord): boolean {
-    return Boolean(this.db.prepare("UPDATE article_acquisitions SET state='running',attempts=attempts+1,next_attempt_at=NULL WHERE entry_id=? AND (state='pending' OR state='failed' AND next_attempt_at<=?) AND attempts<3").run(row.entry_id,Date.now()).changes);
+    return Boolean(this.db.prepare(`UPDATE article_acquisitions SET state='running',attempts=attempts+1,next_attempt_at=NULL
+      WHERE entry_id=? AND attempts=? AND ${DUE}`).run(row.entry_id, row.attempts, Date.now()).changes);
+  }
+  releaseAttempt(entryId: string, attempt: number): void {
+    this.db.prepare(`UPDATE article_acquisitions SET state='pending',attempts=attempts-1
+      WHERE entry_id=? AND state='running' AND attempts=?`).run(entryId, attempt);
+  }
+  private runningAttempt(entryId: string, attempt: number): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM article_acquisitions WHERE entry_id=? AND state='running' AND attempts=?").get(entryId, attempt));
+  }
+  finishAttempt(entry: RecoveryEntry, attempt: number, base: DocumentVersion, failure?: string): void {
+    this.db.transaction(() => {
+      if (!this.runningAttempt(entry.id, attempt)) return;
+      const current = this.documentVersion(entry);
+      if (!current || !sameSource(current, base)) {
+        // The old attempt does not belong to the replacement source. Restore
+        // only the claim we still own, preserving all previous retry history.
+        this.releaseAttempt(entry.id, attempt);
+        return;
+      }
+      this.finishAcquisition(entry.id, failure);
+    }).immediate();
   }
   finishAcquisition(entryId: string, failure?: string): void {
     const row = this.db.prepare("SELECT attempts FROM article_acquisitions WHERE entry_id=?").get(entryId) as { attempts: number } | undefined;

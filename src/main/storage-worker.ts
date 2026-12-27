@@ -1,16 +1,16 @@
-import {ReadingDatabase} from "./database";
-import {databaseWriteMethods,rewriteMethods,libraryWriteErrors} from "./library-write-contract";
+import type { ReadingDatabase } from "./database";
+import { ArticlePersistenceContentError, databaseWriteMethods, rewriteMethods, libraryWriteErrors } from "./library-write-contract";
 import {SyncCancelledError} from "./sync-state";
 import { parentPort, workerData } from "node:worker_threads";
 import Database from "better-sqlite3";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { ArticleStore, ArticlePersistenceContentError } from "./persistence/article-store";
+import type { ArticleStore } from "./persistence/article-store";
 import { migrateDatabaseSchema } from "./persistence/schema";
 import { resolveDataLocation, type DataLocationResolverOptions } from "./data-location-migration";
 
 const methods = new Set<keyof ArticleStore>([
-  "read", "save", "acquisitionState", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
+  "read", "save", "documentVersion", "commitRead", "releaseAttempt", "finishAttempt", "acquisitionState", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
   "imageReferrer", "image", "imageBytes", "hasImage", "saveImage", "enqueue", "reconcileSource", "retryAuthentication",
   "recover", "pendingMedia", "nextAcquisition", "nextAcquisitionRetry", "beginMedia", "beginAcquisition",
   "finishAcquisition", "finishMedia", "retryTransient"
@@ -43,7 +43,13 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
         const [namespace,name]=request.method.includes(":")?request.method.split(":"):["article",request.method];
         const allowed=namespace==="database"?databaseWriteMethods:namespace==="rewrite"?rewriteMethods:namespace==="article"?[...methods]:[];
         if(!(allowed as readonly string[]).includes(name))throw new Error();
-        if (!database) { database = new ReadingDatabase(workerData.databasePath); store = database.articles; }
+        if (!database) {
+          // The short-lived startup worker only validates, backs up and upgrades
+          // the library. Only the serving worker needs the document parsers.
+          const { ReadingDatabase } = await import("./database");
+          database = new ReadingDatabase(workerData.databasePath);
+          store = database.articles;
+        }
         const owner=namespace==="database"?database:namespace==="rewrite"?database.rewrites:store!;
         const operation=Reflect.get(owner,name) as (...args:unknown[])=>unknown;
         value=operation.apply(owner,request.args);

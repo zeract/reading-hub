@@ -20,7 +20,8 @@ beforeEach(async () => {
     read: false, favorite: false, createdAt: Date.now()
   }));
   listPage = vi.fn(async (query: EntryPageQuery): Promise<EntryPage> => {
-    const filtered = records.filter((entry) => query.read === undefined || entry.read === query.read);
+    const filtered = records.filter(entry => (query.read === undefined || entry.read === query.read)
+      && (query.favorite === undefined || entry.favorite === query.favorite));
     const start = query.cursor ? filtered.findIndex((entry) => entry.id === query.cursor!.id) + 1 : 0;
     const entries = filtered.slice(start, start + (query.pageSize ?? 100));
     const last = entries.at(-1);
@@ -48,6 +49,95 @@ afterEach(async () => {
 });
 
 describe("library read-model", () => {
+  it("absorbs only the acknowledged revision and preserves a newer notification while counts are pending", async () => {
+    vi.useFakeTimers();
+    let notify!: (revision: number) => void;
+    vi.mocked(window.reader.onLibraryChanged).mockImplementation(listener => { notify = listener; return () => undefined; });
+    await act(async () => library.selectSource("revision"));
+    await act(async () => library.loadMoreEntries());
+    listPage.mockClear();
+    const commit = { entryId: records[0].id, field: "read" as const, value: true, revision: 1 };
+    records[0] = { ...records[0], read: true };
+    await act(async () => {
+      notify(1);
+      library.applyEntryState(commit.entryId, commit.field, true);
+      await library.reload(commit);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(listPage).not.toHaveBeenCalled();
+    let finish!: () => void;
+    vi.mocked(window.reader.getLibraryCounts).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ unread: 0, favorite: 1, today: 0 });
+    }));
+    let pending!: Promise<void>;
+    await act(async () => {
+      library.applyEntryState(commit.entryId, "favorite", true);
+      pending = library.reload({ ...commit, field: "favorite", revision: 2 });
+      notify(3);
+      notify(2);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(listPage).not.toHaveBeenCalled();
+    vi.mocked(window.reader.getLibraryRevision).mockResolvedValue(3);
+    records[0] = { ...records[0], favorite: true, title: "Synced" };
+    await act(async () => { finish(); await pending; await vi.advanceTimersByTimeAsync(200); });
+    expect(listPage).toHaveBeenCalledTimes(2);
+    expect(library.entries[0]).toMatchObject({ title: "Synced", favorite: true, read: true });
+  });
+
+  it("uses the full loaded query for a revision gap or an insertion into favorites, and one row for a removal", async () => {
+    records = records.map(entry => ({ ...entry, favorite: true }));
+    await act(async () => library.selectLibrary("favorite"));
+    await act(async () => library.loadMoreEntries());
+    listPage.mockClear();
+    const commit = { entryId: records[23].id, field: "favorite" as const, value: false, revision: 1 };
+    records[23] = { ...records[23], favorite: false };
+    await act(async () => {
+      library.applyEntryState(commit.entryId, commit.field, false);
+      await library.reload(commit);
+    });
+    expect(listPage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ favorite: true, pageSize: 1, cursor: expect.objectContaining({ id: "199" }) }));
+    expect(library.entries).toEqual(records.filter(entry => entry.favorite).slice(0, 200));
+    listPage.mockClear();
+    vi.mocked(window.reader.getLibraryRevision).mockResolvedValue(2);
+    records[23] = { ...records[23], favorite: true };
+    await act(async () => library.reload({ ...commit, value: true, revision: 2 }));
+    expect(listPage).toHaveBeenCalledTimes(2);
+    expect(library.entries).toEqual(records.slice(0, 200));
+    listPage.mockClear();
+    records.splice(80, 1);
+    vi.mocked(window.reader.getLibraryRevision).mockResolvedValue(4);
+    await act(async () => library.reload({ ...commit, field: "read", revision: 4 }));
+    expect(listPage).toHaveBeenCalledTimes(2);
+    expect(library.entries).toEqual(records.slice(0, 200));
+  });
+
+  it("retains committed flags after counts fail and cannot accept an old refill after navigation", async () => {
+    const commit = { entryId: records[0].id, field: "read" as const, value: true, revision: 1 };
+    vi.mocked(window.reader.getLibraryCounts).mockRejectedValueOnce(new Error("counts unavailable"));
+    await act(async () => {
+      library.applyEntryState(commit.entryId, commit.field, true);
+      await expect(library.reload(commit)).rejects.toThrow("counts unavailable");
+    });
+    expect(library.entries[0].read).toBe(true);
+    expect(library.libraryCountsStale).toBe(true);
+    expect(library.entryLoadFailed).toBe(true);
+    await act(async () => library.selectLibrary("unread"));
+    expect(library.libraryCountsStale).toBe(false);
+    let finish!: (value: EntryPage) => void;
+    listPage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let pending!: Promise<void>;
+    await act(async () => {
+      library.applyEntryState(commit.entryId, commit.field, true);
+      pending = library.reload(commit);
+    });
+    await act(async () => library.selectSource("other"));
+    const current = library.entries;
+    await act(async () => { finish({ entries: [{ ...records[0], id: "obsolete" }] }); await pending; });
+    expect(library.entries).toBe(current);
+    expect(library.activeSourceId).toBe("other");
+  });
+
   it("owns page failure without invalidating existing cards or counts and retries the same cursor", async () => {
     const before = library.entries;
     listPage.mockRejectedValueOnce(new Error("Next page unavailable"));

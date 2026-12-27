@@ -129,8 +129,9 @@ export interface ReaderApi {
   loadArticleImage(id: string, imageUrl: string, requestId: string): Promise<ReaderImageResource>;
   cancelArticleImage(requestId: string): Promise<void>;
   loadSourceIcon(id: string): Promise<string | undefined>;
-  markRead(id: string, read: boolean): Promise<void>;
-  markFavorite(id: string, favorite: boolean): Promise<void>;
+  /** Revision of this one committed row update. Absent means re-read the list. */
+  markRead(id: string, read: boolean): Promise<number | undefined>;
+  markFavorite(id: string, favorite: boolean): Promise<number | undefined>;
   dismissEntry(id: string): Promise<void>;
   listAiModels(provider: AiProviderId, refresh?: boolean): Promise<AiModelCatalog>;
   listAiProviders(): Promise<AiProviderSettings[]>;

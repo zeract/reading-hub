@@ -3,11 +3,9 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { app, BrowserWindow, Menu, Tray, dialog, nativeImage } from "electron";
 import { IPC_CHANNELS } from "../shared/ipc";
-import { createApplicationServices, type ApplicationServices } from "./app-services";
-import { registerIpcHandlers } from "./ipc-handlers";
+import type { ApplicationServices } from "./app-services";
 import { configureChromiumNetwork } from "./network";
 import type { ReaderAuditProgress, ReaderAuditResult } from "./reader-audit";
-import { ScientificArticleVisualAuditor } from "./scientific-visual-audit";
 import { installDevelopmentSupervisorGuard } from "./dev-supervisor";
 import { MainWindowLifecycle } from "./main-window-lifecycle";
 import { createShutdownHandler } from "./shutdown";
@@ -221,10 +219,19 @@ function createTray(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  // This must finish before BrowserWindow, Electron's persistent sessions,
-  // service construction, maintenance or scheduling can touch the library.
-  // Otherwise a historical directory can be mistaken for a fresh empty app.
-  const databasePath = await resolveStartupDatabasePath();
+  // Only module loading can overlap the storage worker. Even if an import
+  // fails, drain validation and any accepted upgrade before startup can exit.
+  const [location, serviceModule, ipcModule] = await Promise.allSettled([
+    resolveStartupDatabasePath(),
+    import("./app-services"),
+    import("./ipc-handlers")
+  ]);
+  if (location.status === "rejected") throw location.reason;
+  if (serviceModule.status === "rejected") throw serviceModule.reason;
+  if (ipcModule.status === "rejected") throw ipcModule.reason;
+  const databasePath = location.value;
+  const { createApplicationServices } = serviceModule.value;
+  const { registerIpcHandlers } = ipcModule.value;
   // Establish a non-activating native window before any disk/network work.
   // Showing it only after the awaited service boot can move macOS back to the
   // original Space even without an explicit BrowserWindow.focus() call.
@@ -269,6 +276,7 @@ async function resolveStartupDatabasePath(): Promise<string> {
 
 async function runReaderAudit(): Promise<void> {
   const {auditLocalReader}=await import("./reader-audit");
+  const { ScientificArticleVisualAuditor } = await import("./scientific-visual-audit");
   await configureChromiumNetwork();
   const databasePath = process.env.READING_HUB_DB_PATH || path.join(persistentUserDataPath, "reading-hub.sqlite");
   const reportPath = process.env.READING_HUB_AUDIT_REPORT;

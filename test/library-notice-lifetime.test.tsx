@@ -63,7 +63,7 @@ it.each([
 ] as const)("keeps newer deletion notice ownership after late %s failure (dismissed=%s)", async (field, dismissed) => {
   let reject!: (error: Error) => void;
   vi.mocked(field === "read" ? window.reader.markRead : window.reader.markFavorite)
-    .mockReturnValueOnce(new Promise<void>((_resolve, fail) => { reject = fail; }));
+    .mockReturnValueOnce(new Promise<never>((_resolve, fail) => { reject = fail; }));
   await click(field === "read" ? ".entry-actions button:nth-child(2)" : '.entry-actions [aria-label="收藏"]');
   await click(".delete-entry");
   const notice = container.querySelector(".notice-message")!.textContent;
@@ -84,4 +84,31 @@ it("reports a current mutation failure and lets a later retry report its own fai
   await click('.entry-actions [aria-label="收藏"]');
   expect(container.querySelector(".notice-message")?.textContent).toBe("Retry failure");
   expect(container.querySelector<HTMLButtonElement>('.entry-actions [aria-label="收藏"]')!.disabled).toBe(false);
+});
+
+it("keeps the article open and preserves focus on a surviving row when its neighbour leaves unread", async () => {
+  const other = { ...entry, id: "next", title: "Neighbour" };
+  pages.mockResolvedValue({ entries: [entry, other] });
+  Object.assign(window.reader, {
+    markRead: vi.fn(async () => 2),
+    getArticleRewrite: vi.fn(async () => undefined),
+    readEntry: vi.fn(async () => ({ kind: "article", article: {
+      entryId: entry.id, title: entry.title, url: entry.url, contentHtml: "<p>Local reader</p>"
+    } }))
+  });
+  const unread = Array.from(container.querySelectorAll<HTMLButtonElement>(".library-filter"))
+    .find(button => button.textContent?.includes("未读"))!;
+  await act(async () => unread.click());
+  const neighbour = container.querySelector<HTMLButtonElement>('[data-entry-id="next"] .entry-main')!;
+  await act(async () => neighbour.focus());
+  pages.mockClear();
+  vi.mocked(window.reader.getLibraryCounts).mockResolvedValue({ unread: 1, favorite: 2, today: 0 });
+  await click('[data-entry-id="entry"] .entry-main');
+  expect(window.reader.markRead).toHaveBeenCalledExactlyOnceWith(entry.id, true);
+  expect(container.querySelector(".article-body")?.textContent).toBe("Local reader");
+  expect(container.querySelector('[data-entry-id="entry"]')).toBeNull();
+  expect(document.activeElement).toBe(neighbour);
+  expect(neighbour.closest('[role="listitem"]')?.getAttribute("aria-posinset")).toBe("1");
+  expect(unread.querySelector("em")?.textContent).toBe("1");
+  expect(pages).not.toHaveBeenCalled();
 });

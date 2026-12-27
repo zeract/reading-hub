@@ -2,40 +2,45 @@ import type { CollectedArticleBody, Entry, ReaderArticle, Source } from "../shar
 import { WeightedLruCache } from "./weighted-lru-cache";
 import { isFeedDocument, isReaderSummaryContent } from "../shared/types";
 import { assertPublicUrl, canonicalizeUrl } from "../shared/url";
-import { ArticleReader, createFeedSummaryArticle, type ReaderReadOptions } from "./article-reader";
+import { ArticleReader, createFeedSummaryArticle, type ReaderReadOptions, type FeedReadBatch } from "./article-reader";
 import { withArticleDocument } from "./article-document";
 import { awaitWithAbort, combineAbortSignals, throwIfAborted } from "./cancellation";
 import type { ReadingDatabase } from "./database";
 import type { PublicHttpClient } from "./http";
-import { ArticlePersistenceContentError, articleImageUrls, type ArticleStore } from "./persistence/article-store";
+import { ArticlePersistenceContentError, articleImageUrls, type ArticleStore, type DocumentVersion } from "./persistence/article-store";
 import { readerImageFailure } from "./reader-image-retry";
 import { SharedTaskMap } from "./shared-task-map";
+import { isAcquisitionDenied } from "./article-acquisition-policy";
 import { acquisitionFailure, fallbackAcquisitionFailure } from "./article-acquisition";
 import type { StorageWorkerClient } from "./storage-worker-client";
 import type { RenderedPage } from "./rendered-document";
 import type { ReaderDiagnostic } from "./reader-diagnostics";
 import type {ReaderImageResource} from '../shared/reader-image';
 
+type DrainQueue = { active?: Promise<void>; requested: boolean };
 type ArticleStorage = Pick<StorageWorkerClient, "call" | "close">;
 function inlineStorage(store: ArticleStore): ArticleStorage {
   return { call: async <K extends keyof ArticleStore>(method: K, ...args: Parameters<ArticleStore[K]>): Promise<ReturnType<ArticleStore[K]>> => Reflect.apply(store[method], store, args), close: async () => undefined };
 }
 
-type AcquiredArticle = { article: ReaderArticle; failure?: string };
+type AcquiredArticle = { article: ReaderArticle; failure?: string } | { error: unknown };
+function readIdentity({ id, sourceId, createdAt, url }: Entry) {
+  return { id, sourceId, createdAt, url };
+}
 
 /** Local library ownership around the existing acquisition pipeline. No second extractor or renderer. */
 export class ArticleLibrary {
   private readonly controller = new AbortController();
   private readonly pending = new Set<Promise<unknown>>();
-  private worker?: Promise<void>;
-  private requested = false;
+  private readonly documents: DrainQueue = { requested: false };
+  private readonly media: DrainQueue = { requested: false };
   private started = false;
   private readonly reads = new SharedTaskMap<AcquiredArticle>();
   private readonly recoveryCooldown = new WeightedLruCache<string, { until: number; denied?: string }>({
     maxEntries: 512, maxWeight: 512, weight: () => 1, expiresAt: item => item.until
   });
-  private readonly acquisitionWaiters = new Set<(entryId?: string) => void>();
-  private readonly activeReads = new Set<Promise<ReaderArticle>>();
+  private readonly acquisitionWaiters = new Map<(entryId?: string) => void, string>();
+  private readonly activeReads = new Set<Promise<unknown>>();
   private retryTimer?: ReturnType<typeof setTimeout>;
   private initialization?: Promise<void>;
   private readonly storage: ArticleStorage;
@@ -91,12 +96,9 @@ export class ArticleLibrary {
         throwIfAborted(signal);
         return this.reader.restoreSavedArticle(entry, summary, signal);
       }
-      const { article } = await this.acquire(entry, source, { ...options, signal });
-      throwIfAborted(signal);
-      await this.storage.call("save", entry.id, article);
-      this.wake();
-      // A summary response must not replace the local full body even during an explicit refresh.
-      return isReaderSummaryContent(article.contentMode) ? (await this.storage.call("read", entry.id)) ?? article : article;
+      const acquired = await this.acquire(entry, source, { ...options, signal });
+      if ("error" in acquired) throw acquired.error;
+      return acquired.article;
     });
   }
 
@@ -128,13 +130,14 @@ export class ArticleLibrary {
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
     const notify = (completed?: string) => { if (!completed || completed === id) finish(); };
-    this.acquisitionWaiters.add(notify);
+    this.acquisitionWaiters.set(notify, id);
     try {
       const state = await this.storage.call("acquisitionState", identity);
       throwIfAborted(signal);
       if (state === "failed") return "failed" as const;
       if (state === "pending" || state === "running") {
-        if (this.worker) await awaitWithAbort(done, signal);
+        if (state === "pending" && !this.documents.active) this.wake();
+        if (this.documents.active) await awaitWithAbort(done, signal);
         if (await this.inlineOriginalVersion(entry)) return "manual" as const;
       } else if (state !== "done") return;
       const saved = await this.storage.call("read", id);
@@ -181,7 +184,7 @@ export class ArticleLibrary {
           this.recoveryCooldown.set(id, { until, denied: version });
           return "manual";
         }
-        if (["access_challenge", "robots_disallowed", "http_401", "http_404", "http_410"].includes(failure)) {
+        if (isAcquisitionDenied(failure)) {
           await this.storage.call("stopExcerptRecovery", identity, version, failure, includeSummary);
         }
         return;
@@ -210,13 +213,9 @@ export class ArticleLibrary {
       const saved = await this.storage.call("read", entry.id, variant);
       throwIfAborted(signal);
       if (saved) return this.reader.presentSavedArticle(entry, saved, signal);
-      const load = async (sharedSignal: AbortSignal) => ({ article: await this.trackRead(() => this.reader.readLanguageVariant(entry, source, url, { ...options, signal: sharedSignal })) });
-      const { article } = await (options?.onDiagnostic ? load(signal)
-        : this.reads.run(JSON.stringify(["variant",entry.id,source?.id,variant]), load, signal));
-      throwIfAborted(signal);
-      await this.storage.call("save", entry.id, article, variant);
-      this.wake();
-      return article;
+      const acquired = await this.acquire(entry, source, { ...options, signal }, undefined, { variant, url });
+      if ("error" in acquired) throw acquired.error;
+      return acquired.article;
     });
   }
 
@@ -264,55 +263,132 @@ export class ArticleLibrary {
     });
   }
 
-  private acquire(entry: Entry, source: Source | undefined, options: ReaderReadOptions): Promise<AcquiredArticle> {
-    const load = async (signal: AbortSignal) => {
+  private acquire(entry: Entry, source: Source | undefined, options: ReaderReadOptions,
+    claim?: { attempt: number; base: DocumentVersion }, language?: { variant: string; url: string }): Promise<AcquiredArticle> {
+    const identity = readIdentity(entry);
+    const variant = language?.variant ?? "";
+    const refresh = Boolean(options.refresh && !language);
+    const load = (signal: AbortSignal) => this.trackRead(async (): Promise<AcquiredArticle> => {
+      const base = claim?.base ?? await this.storage.call("documentVersion", identity, variant);
+      throwIfAborted(signal);
+      const changed = () => new Error("本地文章已变化，请重新打开文章。");
+      if (!base || (source && source.kind !== base.kind)) return { error: changed() };
+      const current = async () => {
+        const saved = await this.storage.call("read", entry.id, variant);
+        throwIfAborted(signal);
+        if (!saved) return { error: changed() };
+        return { article: this.reader.restoreSavedArticle(entry, saved, signal) };
+      };
+      if (!refresh && base.quality === 2) return current();
       const diagnostics: ReaderDiagnostic[] = [];
-      const article = await this.trackRead(() => this.reader.read(entry, source, { ...options, signal, onDiagnostic: diagnostic => {
+      const context: ReaderReadOptions = { ...options, signal, onDiagnostic: diagnostic => {
         if (diagnostics.length < 12) diagnostics.push(diagnostic);
         options.onDiagnostic?.(diagnostic);
-      } }));
+      } };
+      let restoringFeed = false;
+      if (base.quality === 1 && !language && !options.legacyImport) {
+        context.localFeed = () => {
+          restoringFeed = true;
+          return this.storage.call("read", entry.id);
+        };
+      }
+      let article: ReaderArticle;
+      try {
+        article = language ? await this.reader.readLanguageVariant(entry, source, language.url, context)
+          : await this.reader.read(entry, source, context);
+      } catch (error) {
+        throwIfAborted(signal);
+        if (!restoringFeed) return { error };
+        // If reading the local fallback fails, retain the original diagnostic.
+        // A storage error is not a new network failure.
+        if (claim && diagnostics.length) {
+          await this.storage.call("finishAttempt", identity, claim.attempt, base, fallbackAcquisitionFailure(diagnostics));
+        }
+        throw error;
+      }
       throwIfAborted(signal);
-      return { article, failure: isFeedDocument(article.contentMode) || isReaderSummaryContent(article.contentMode)
-        ? fallbackAcquisitionFailure(diagnostics) : undefined };
-    };
-    // Diagnostic observers belong to their own request. Explicit rereads do
-    // not join an older automatic acquisition; ordinary reads share its work.
+      const failure = isFeedDocument(article.contentMode) || isReaderSummaryContent(article.contentMode)
+        ? fallbackAcquisitionFailure(diagnostics) : undefined;
+      const candidate = restoringFeed && article.savedAt === base.savedAt ? undefined : article;
+      // The shared task includes the storage transaction, not just the network
+      // request. A disk failure must propagate without spending a network retry.
+      const result = await this.storage.call("commitRead", identity, variant, base, candidate, refresh, claim?.attempt, failure);
+      if (result === "unchanged") return { article, failure };
+      if (result === "stale") return { error: changed() };
+      if (result === "current") {
+        const winner = await current();
+        // A legacy rewrite needs the sanitized import for its old fingerprint.
+        // Never attach it to a different document or persist it.
+        if ("article" in winner && winner.article && options.legacyImport && article.importHtml &&
+            isFeedDocument(article.contentMode) && winner.article.savedAt === base.savedAt) {
+          return { article, failure };
+        }
+        return { ...winner, failure };
+      }
+      if (this.started && !signal.aborted) this.schedule(this.media);
+      return { article, failure };
+    });
     if (options.onDiagnostic) return load(options.signal!);
-    return this.reads.run(JSON.stringify([entry.id,entry.url,source?.id,source?.kind,Boolean(options.refresh),Boolean(options.legacyImport),options.inlineLanguage]), load, options.signal);
+    const key = [identity, source?.id, source?.kind, refresh, Boolean(options.legacyImport), variant, options.inlineLanguage];
+    return this.reads.run(JSON.stringify(key), load, options.signal);
   }
 
-  private trackRead(load: () => Promise<ReaderArticle>): Promise<ReaderArticle> {
+  private trackRead<T>(load: () => Promise<T>): Promise<T> {
     const pending = load();
     this.activeReads.add(pending);
     void pending.finally(() => this.activeReads.delete(pending)).catch(() => undefined);
     return pending;
   }
 
+  /** Include work enqueued while another queue is draining, e.g. newly
+   * discovered images. Neither consumer waits for the other to become idle. */
+  private get worker(): Promise<void> | undefined {
+    if (!this.documents.active && !this.media.active) return;
+    return this.waitUntilIdle();
+  }
+
+  private async waitUntilIdle(): Promise<void> {
+    while (this.documents.active || this.media.active) {
+      await Promise.all([this.documents.active, this.media.active]);
+    }
+  }
+
   wake(): void {
     if (!this.started || this.controller.signal.aborted) return;
     clearTimeout(this.retryTimer);
-    this.requested = true;
-    if (this.worker) return;
-    this.worker = Promise.resolve().then(async () => {
+    this.schedule(this.documents);
+    this.schedule(this.media);
+  }
+
+  private schedule(queue: DrainQueue): void {
+    queue.requested = true;
+    if (queue.active) return;
+    const signal = this.controller.signal;
+    queue.active = Promise.resolve().then(async () => {
+      queue.requested = false;
       await this.initialize();
-      while (this.requested && !this.controller.signal.aborted) {
-        this.requested = false;
-        await this.drain();
-      }
+      do {
+        if (signal.aborted) break;
+        queue.requested = false;
+        if (queue === this.documents) await this.drain();
+        else await this.drainMedia();
+      } while (queue.requested);
     }).catch(() => {
-      // Storage errors leave durable running jobs for restart. Never log body/URL/error payloads.
-      if (!this.controller.signal.aborted) console.warn("本地正文或图片保存未完成，已保留待处理记录。");
+      // Preserve any wake received during a failed operation. Running jobs remain recoverable on restart.
+      if (!signal.aborted) console.warn("本地正文或图片保存未完成，已保留待处理记录。");
     }).finally(async () => {
       let due: number | undefined;
-      try {
-        if (!this.controller.signal.aborted && !this.requested) due = await this.storage.call("nextAcquisitionRetry");
-      } catch { /* A stopped storage worker must not leave an unhandled timer task. */ }
-      this.worker = undefined;
-      for (const notify of this.acquisitionWaiters) notify();
-      if (this.controller.signal.aborted) return;
-      if (this.requested) this.wake();
-      else if (due !== undefined) {
-        this.retryTimer = setTimeout(() => this.wake(), Math.max(0,due-Date.now()));
+      if (queue === this.documents && !signal.aborted && !queue.requested) {
+        try { due = await this.storage.call("nextAcquisitionRetry"); }
+        catch { /* The storage worker may already be stopping. */ }
+      }
+      queue.active = undefined;
+      if (signal.aborted) return;
+      if (queue.requested) { this.schedule(queue); return; }
+      if (queue !== this.documents) return;
+      for (const notify of this.acquisitionWaiters.keys()) notify();
+      if (due !== undefined) {
+        this.retryTimer = setTimeout(() => this.wake(), Math.max(0, due - Date.now()));
         this.retryTimer.unref();
       }
     });
@@ -320,11 +396,26 @@ export class ArticleLibrary {
 
   private async drain(): Promise<void> {
     const signal = this.controller.signal;
+    const feedBatch: FeedReadBatch = {};
+    while (!signal.aborted) {
+      const preferred = this.acquisitionWaiters.values().next().value;
+      const acquisition = await this.storage.call("nextAcquisition", preferred);
+      if (!acquisition || signal.aborted) return;
+      if (!await this.storage.call("beginAcquisition", acquisition)) continue;
+      try {
+        await this.acquireScheduled(acquisition.entry_id, acquisition.attempts + 1, signal, feedBatch,
+          acquisition.entry_id === preferred);
+      } finally {
+        for (const notify of this.acquisitionWaiters.keys()) notify(acquisition.entry_id);
+      }
+    }
+  }
+
+  private async drainMedia(): Promise<void> {
+    const signal = this.controller.signal;
     while (!signal.aborted) {
       const media = await this.storage.call("pendingMedia");
-      const acquisition = await this.storage.call("nextAcquisition");
-      if (!media.length && !acquisition) return;
-      // One page at a time and at most four media requests; the HTTP client also enforces its shared pool.
+      if (!media.length || signal.aborted) return;
       const mediaResults = await Promise.allSettled(media.map(async row => {
         if (await this.storage.call("hasImage", row.entry_id,row.url) || await this.storage.call("reuseImage", row.entry_id,row.url)) return;
         if (!await this.storage.call("beginMedia", row)) return;
@@ -346,37 +437,34 @@ export class ArticleLibrary {
       // A failed write must not detach sibling downloads from shutdown draining.
       const mediaFailure = mediaResults.find(result => result.status === "rejected");
       if (mediaFailure?.status === "rejected") throw mediaFailure.reason;
-      if (acquisition && !signal.aborted && await this.storage.call("beginAcquisition", acquisition)) {
-        try { await this.acquireScheduled(acquisition.entry_id, signal); }
-        finally { for (const notify of this.acquisitionWaiters) notify(acquisition.entry_id); }
-      }
     }
   }
 
-  private async acquireScheduled(entryId: string, signal: AbortSignal): Promise<void> {
-    if (await this.storage.call("hasOriginal", entryId)) {
-      await this.storage.call("finishAcquisition", entryId);
+  private async acquireScheduled(entryId: string, attempt: number, signal: AbortSignal, feedBatch: FeedReadBatch,
+    selected: boolean): Promise<void> {
+    const entry = this.db.getEntry(entryId);
+    if (!entry) return this.storage.call("releaseAttempt", entryId, attempt);
+    const identity = readIdentity(entry);
+    const base = await this.storage.call("documentVersion", identity);
+    if (!base?.eligible || signal.aborted) return this.storage.call("releaseAttempt", entryId, attempt);
+    if (base.quality === 2) {
+      await this.storage.call("finishAttempt", identity, attempt, base);
       return;
     }
-    const entry = this.db.getEntry(entryId);
-    if (!entry) return;
     let acquired: AcquiredArticle;
-    try { acquired = await this.acquire(entry, this.db.getSource(entry.sourceId), { signal, priority:"background" }); }
-    catch (error) {
+    try {
+      acquired = await this.acquire(entry, this.db.getSource(entry.sourceId), { signal, priority: selected ? "foreground" : "background", feedBatch }, { attempt, base });
+    } catch (error) {
       if (signal.aborted) return;
-      await this.storage.call("finishAcquisition", entry.id, acquisitionFailure(error));
+      if (!(error instanceof ArticlePersistenceContentError)) throw error;
+      await this.storage.call("finishAttempt", identity, attempt, base, "invalid_content");
       return;
     }
     throwIfAborted(signal);
-    try { await this.storage.call("save", entry.id, acquired.article); }
-    catch (error) {
-      if (!(error instanceof ArticlePersistenceContentError)) throw error;
-      await this.storage.call("finishAcquisition", entry.id,"invalid_content");
-      return;
+    if ("error" in acquired || acquired.failure) {
+      await this.storage.call("finishAttempt", identity, attempt, base,
+        "error" in acquired ? acquisitionFailure(acquired.error) : acquired.failure);
     }
-    // A foreground waiter may already have saved a full original while
-    // this request was completing its Feed fallback.
-    await this.storage.call("finishAcquisition", entry.id, await this.storage.call("hasOriginal", entry.id) ? undefined : acquired.failure);
   }
 
   private work<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {

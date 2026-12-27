@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Entry, EntryListQuery, EntryPageCursor, LibraryCounts, Source } from "../shared/types";
-import { mergeEntryPages, nextEntryPageQuery, readLoadedEntryPages } from "./entry-pagination";
+import type { EntryListQuery, EntryPage, LibraryCounts, Source } from "../shared/types";
+import { ENTRY_PAGE_SIZE, mergeEntryPages, nextEntryPageQuery, readLoadedEntryPages } from "./entry-pagination";
 import { errorMessage } from "./errors";
 import { entryQueryForLibrary, type LibraryView } from "./library-view";
 import { groupSources } from "./source-groups";
 import { isSameLibrarySelection, type LibrarySelection } from "./source-selection";
+import type { EntryCommit } from "./use-entry-mutations";
 
 const EMPTY_LIBRARY_COUNTS: LibraryCounts = { unread: 0, favorite: 0, today: 0 };
 
@@ -15,10 +16,17 @@ const EMPTY_LIBRARY_COUNTS: LibraryCounts = { unread: 0, favorite: 0, today: 0 }
  */
 export function useLibraryData() {
   const [sources, setSources] = useState<Source[]>([]);
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [page, setPage] = useState<EntryPage>({ entries: [] });
+  const { entries, nextCursor: nextEntryCursor } = page;
+  // Keep the accepted rows and keyset cursor together. A retained write
+  // callback can finish before React has rendered the preceding commit.
+  const accepted = useRef(page);
+  const accept = useCallback((next: EntryPage) => {
+    accepted.current = next;
+    setPage(next);
+  }, []);
   const [libraryCounts, setLibraryCounts] = useState<LibraryCounts>(EMPTY_LIBRARY_COUNTS);
   const [libraryCountsStale, setLibraryCountsStale] = useState(true);
-  const [nextEntryCursor, setNextEntryCursor] = useState<EntryPageCursor>();
   const [loadingMoreEntries, setLoadingMoreEntries] = useState(false);
   const [reloadError, setReloadError] = useState<string>();
   const [paginationError, setPaginationError] = useState<string>();
@@ -40,28 +48,55 @@ export function useLibraryData() {
   // Called only after a successful write, before reload invalidates in-flight
   // reads. Keep visible cards current even if that follow-up read fails.
   const applyEntryState = useCallback((entryId: string, field: "read" | "favorite", value: boolean) => {
-    setEntries((current) => {
-      const index = current.findIndex((entry) => entry.id === entryId);
-      if (index < 0 || current[index][field] === value) return current;
-      const next = [...current];
-      next[index] = { ...current[index], [field]: value };
-      return next;
-    });
-  }, []);
+    const { entries, nextCursor } = accepted.current;
+    const index = entries.findIndex((entry) => entry.id === entryId);
+    if (index < 0 || entries[index][field] === value) return;
+    const next = [...entries];
+    next[index] = { ...entries[index], [field]: value };
+    accept({ entries: next, nextCursor });
+  }, [accept]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (commit?: EntryCommit) => {
     const sequence = ++reloadSequence.current;
     const generation = ++pageGeneration.current;
     const isCurrent = () => sequence === reloadSequence.current && generation === pageGeneration.current;
     // Recompute today's range on refresh, including when the app stays open overnight.
     const current = currentSelection.current;
     const query = entryQueryForLibrary(current.view, current.sourceId, new Date(), current.search);
-    const pageCount = JSON.stringify(query) === JSON.stringify(loadedQuery.current) ? loadedPageCount.current : 1;
+    const sameQuery = JSON.stringify(query) === JSON.stringify(loadedQuery.current);
+    const pageCount = sameQuery ? loadedPageCount.current : 1;
+    // Only a contiguous single flag change can reuse the loaded prefix.
+    // Entering a filter may insert anywhere in the sort order. Gaps, concurrent
+    // reads and changed scopes also need the authoritative paginated snapshot.
+    const incremental = commit && sameQuery && !reloading.current && !loadingMore.current
+      && lastRevision.current !== undefined && commit.revision === lastRevision.current + 1
+      && query[commit.field] !== commit.value;
     reloading.current = true;
     setEntryLoadState("loading");
     loadingMore.current = false;
     setLoadingMoreEntries(false);
     try {
+      if (incremental) {
+        const { entries, nextCursor } = accepted.current;
+        const remove = query[commit.field] !== undefined && entries.some(entry => entry.id === commit.entryId);
+        // A keyset cursor remains valid even if its row just left the filter.
+        const [counts, tail] = await Promise.all([
+          window.reader.getLibraryCounts(),
+          remove && nextCursor ? window.reader.listEntryPage({ ...query, cursor: nextCursor, pageSize: 1 }) : undefined
+        ]);
+        if (!isCurrent()) return;
+        if (remove) {
+          const remaining = entries.filter(entry => entry.id !== commit.entryId);
+          const next = tail ? mergeEntryPages(remaining, tail.entries) : remaining;
+          loadedPageCount.current = Math.max(1, Math.ceil(next.length / ENTRY_PAGE_SIZE));
+          accept({ entries: next, nextCursor: tail?.nextCursor });
+          setPaginationError(undefined);
+        }
+        lastRevision.current = commit.revision;
+        setLibraryCounts(counts);
+        setEntryLoadState("ready");
+        return;
+      }
       const revision = await window.reader.getLibraryRevision?.();
       if (!isCurrent()) return;
       const [nextSources, nextPage, nextLibraryCounts] = await Promise.all([
@@ -74,8 +109,7 @@ export function useLibraryData() {
       loadedPageCount.current = nextPage.pageCount;
       loadedQuery.current = query;
       setSources(nextSources);
-      setEntries(nextPage.entries);
-      setNextEntryCursor(nextPage.nextCursor);
+      accept(nextPage);
       setLibraryCounts(nextLibraryCounts);
       setLibraryCountsStale(false);
       setReloadError(undefined);
@@ -83,6 +117,7 @@ export function useLibraryData() {
       setEntryLoadState("ready");
     } catch (error) {
       if (!isCurrent()) return;
+      lastRevision.current = undefined;
       setReloadError(errorMessage(error));
       setLibraryCountsStale(true);
       setEntryLoadState("error");
@@ -90,7 +125,7 @@ export function useLibraryData() {
     } finally {
       if (isCurrent()) reloading.current = false;
     }
-  }, []);
+  }, [accept]);
 
   useEffect(() => {
     // reload owns the visible error state; unattended ticks must not reject globally.
@@ -141,12 +176,11 @@ export function useLibraryData() {
     reloading.current = false;
     loadingMore.current = false;
     setLoadingMoreEntries(false);
-    setNextEntryCursor(undefined);
-    setEntries([]);
+    accept({ entries: [] });
     setEntryLoadState("loading");
     setReloadError(undefined);
     setPaginationError(undefined);
-  }, []);
+  }, [accept]);
 
   const navigateLibrary = useCallback((requested: LibrarySelection) => {
     const current = currentSelection.current;
@@ -176,7 +210,7 @@ export function useLibraryData() {
   }, [navigateLibrary]);
 
   const loadMoreEntries = useCallback(async () => {
-    const cursor = nextEntryCursor;
+    const cursor = accepted.current.nextCursor;
     const query = loadedQuery.current;
     if (!cursor || !query || loadingMore.current || reloading.current) return;
     const generation = pageGeneration.current;
@@ -185,8 +219,7 @@ export function useLibraryData() {
     try {
       const nextPage = await window.reader.listEntryPage(nextEntryPageQuery(query, cursor));
       if (generation !== pageGeneration.current) return;
-      setEntries((current) => mergeEntryPages(current, nextPage.entries));
-      setNextEntryCursor(nextPage.nextCursor);
+      accept({ entries: mergeEntryPages(accepted.current.entries, nextPage.entries), nextCursor: nextPage.nextCursor });
       loadedPageCount.current += 1;
       setPaginationError(undefined);
     } catch (error) {
@@ -199,7 +232,7 @@ export function useLibraryData() {
         setLoadingMoreEntries(false);
       }
     }
-  }, [nextEntryCursor]);
+  }, [accept]);
 
   const clearActiveSource = useCallback((sourceId: string) => {
     const current = currentSelection.current;

@@ -1,3 +1,4 @@
+import { SharedTaskMap } from "./shared-task-map";
 import { restoreFormulaPresentation } from "./saved-formulas";
 import {ReaderConversionUnavailableError} from "./reader-conversion-errors";
 import { readerFailureDiagnostic, reportReaderDiagnostic, type ReaderDiagnostic } from "./reader-diagnostics";
@@ -30,7 +31,14 @@ export class ArticleContentUnavailableError extends Error {
   }
 }
 
+type FeedResponse = { url: string; feed: Awaited<ReturnType<typeof parseFeedForReading>> };
+/** Owned by one background drain only. Retain at most one accepted response,
+ * and never reuse a failed attempt, a different authority or an older batch. */
+export type FeedReadBatch = { last?: { key: string; until: number; value: FeedResponse } };
+
 export interface ReaderReadOptions {
+  localFeed?: () => Promise<ReaderArticle | undefined>;
+  feedBatch?: FeedReadBatch;
   /** Shared cancellation for foreground reads and audits. */
   signal?: AbortSignal;
   priority?: "foreground" | "background";
@@ -52,6 +60,7 @@ const LANGUAGE_VARIANT_CACHE_TTL_MS = 15 * 60_000;
 const MAX_LANGUAGE_VARIANT_CACHES = 240;
 
 export class ArticleReader {
+  private readonly feedReads = new SharedTaskMap<FeedResponse>();
   private readonly declaredFeedCache = new WeightedLruCache<string, { expiresAt: number; urls: string[] }>({
     maxEntries: 128, maxWeight: 1_048_576,
     weight: (key, value) => 128 + key.length * 2 + value.urls.reduce((size, url) => size + 32 + url.length * 2, 0),
@@ -234,8 +243,8 @@ export class ArticleReader {
     const failure = renderedFailure instanceof RenderedPageHttpError ? renderedFailure : staticFailure ?? renderedFailure;
     // A public original can intermittently reject a reader request (or time
     // out) even though its RSS response already supplied a body. That body is
-    // part of the user's subscription, so re-fetch and sanitise it in memory
-    // before surfacing an avoidable read error. This never retries a blocked
+    // part of the subscription. Prefer a local document, then try the declared
+    // Feed before surfacing a read error. This never retries a blocked
     // original page; ArticleLibrary owns any subsequent durable save.
     if (!allowFeedFallback) {
       if (failure) throw failure;
@@ -252,6 +261,10 @@ export class ArticleReader {
   }
 
   private async tryFeedBody(entry: Entry, source?: Source, options?: ReaderReadOptions): Promise<ReaderArticle | undefined> {
+    if (options?.localFeed) {
+      const saved = await awaitWithAbort(options.localFeed(), options.signal);
+      if (saved) return saved;
+    }
     try {
       return await awaitWithAbort(this.readTransientFeedBody(entry, source, options), options?.signal);
     } catch (error) {
@@ -277,12 +290,8 @@ export class ArticleReader {
     return result;
   }
 
-  /**
-   * A Feed body is an explicit part of the subscription response, not a
-   * request to the linked article. Re-read it only when the user opens a
-   * blocked item. ArticleLibrary persists the resulting sanitized document,
-   * never the untrusted feedContentHtml.
-   */
+  /** Only missing documents reach this fallback. Raw HTML remains transient
+   * and each matched item must still pass through the normal sanitizer. */
   private async readTransientFeedBody(entry: Entry, source?: Source, options?: ReaderReadOptions): Promise<ReaderArticle | undefined> {
     throwIfAborted(options?.signal);
     if (!source || !["rss", "generic"].includes(source.kind)) return undefined;
@@ -332,17 +341,24 @@ export class ArticleReader {
 
   private async readFeedEntry(entry: Entry, source: Source, feedUrl: string, options: ReaderReadOptions): Promise<ReaderArticle | undefined> {
     const allowTrustedLoopbackFeed = source.kind === "rss" && source.config?.allowTrustedLoopbackFeed === true && isTrustedLoopbackFeedUrl(feedUrl);
-    const response = await this.http.getText(
-      feedUrl,
-      undefined,
-      allowTrustedLoopbackFeed
-        ? readerHttpOptions({ allowTrustedLoopbackFeed: true }, options?.signal)
-        : readerHttpOptions(undefined, options?.signal)
-    );
-    throwIfAborted(options?.signal);
+    const key = JSON.stringify([source.id, source.kind, feedUrl, allowTrustedLoopbackFeed]);
+    const last = options.feedBatch?.last;
+    let parsed: FeedResponse;
+    if (last?.key === key && last.until > Date.now()) {
+      parsed = last.value;
+    } else {
+      parsed = await this.feedReads.run(key, async signal => {
+        const response = await this.http.getText(feedUrl, undefined,
+          readerHttpOptions(allowTrustedLoopbackFeed ? { allowTrustedLoopbackFeed: true } : undefined, signal));
+        throwIfAborted(signal);
+        const feed = await awaitWithAbort(parseFeedForReading(response.text, response.url), signal);
+        return { url: response.url, feed };
+      }, options.signal);
+      if (options.feedBatch) options.feedBatch.last = { key, until: Date.now() + 20_000, value: parsed };
+    }
+    throwIfAborted(options.signal);
     const requestedUrls = new Set([entry.canonicalUrl, canonicalizeUrl(entry.url)]);
-    const feed = await awaitWithAbort(parseFeedForReading(response.text, response.url), options?.signal);
-    throwIfAborted(options?.signal);
+    const { feed } = parsed;
     const item = feed.entries.find((candidate) => {
       try {
         return requestedUrls.has(canonicalizeUrl(candidate.url));
@@ -355,7 +371,7 @@ export class ArticleReader {
       return item ? createSummaryArticle(entry, item.summary, "feed_summary") : undefined;
     }
 
-    return this.readFeedBody(entry, item.feedContentHtml, response.url, options);
+    return this.readFeedBody(entry, item.feedContentHtml, parsed.url, options);
   }
 
   /** Shared import for sync-time bodies and read-time Feed fallback. */

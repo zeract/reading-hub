@@ -11,6 +11,7 @@
 :root {
   --font-ui: -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Helvetica Neue",sans-serif;
   --font-reading: "Zhuque Fangsong",Georgia,"Songti SC","STSong",serif;
+  --reader-column: 36em;
   --font-mono: "SFMono-Regular",Menlo,Consolas,monospace;
   --control-radius: 10px;
   --action-radius: 999px;
@@ -260,7 +261,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .inline-original-actions button { flex-shrink: 0; }
 .inline-original-surface { flex: 1; min-height: 0; }
 .reader-scroll { min-height: 0; padding: clamp(28px,3vw,44px) clamp(24px,4.5vw,72px) clamp(72px,9vw,112px); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; scrollbar-gutter: stable; container-type: inline-size; }
-.reader-article { width: min(100%,36em); margin: 0 auto; color: var(--ink-soft); font-size: calc(var(--reader-base-size) * var(--reader-font-scale)); }
+.reader-article { width: min(100%,var(--reader-column)); margin: 0 auto; color: var(--ink-soft); font-size: calc(var(--reader-base-size) * var(--reader-font-scale)); }
 .reader-article > header { margin: 0 0 25px; padding-bottom: 17px; border-bottom: 1px solid var(--line); }
 .reader-article h1 { margin: 0; color: var(--ink); font-family: var(--font-reading); font-size: 1.52em; font-weight: 600; line-height: 1.42; letter-spacing: -.02em; overflow-wrap: anywhere; text-wrap: balance; }
 .reader-byline { margin: 10px 0 0; color: var(--muted); font-family: var(--font-ui); font-size: .76em; line-height: 1.6; }
@@ -297,6 +298,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .reader-cover, .article-body img { display: block; width: auto; height: auto; max-width: min(100%, 34em); border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--shade); object-fit: contain; }
 .reader-cover { max-height: min(320px,38vh); margin: 0 auto 30px; }
 .article-body { color: var(--ink-soft); font-family: var(--font-reading); font-size: 1em; line-height: var(--reader-line-height); overflow-wrap: anywhere; word-break: break-word; text-rendering: optimizeLegibility; }
+/* The scrollport is the inline-size container. Use the current font, column
+   and line height until a block has a measured size. Keep list markers visible. */
+@supports (contain-intrinsic-block-size: auto calc(round(up, 2em / 1em, 1) * 1lh)) {
+  .article-body [data-reader-prose] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto calc(round(up, var(--reader-text-width) / min(var(--reader-column), 100cqi), 1) * 1lh);
+    overflow-clip-margin: 8em;
+  }
+}
 .reader--scientific .article-body { color: var(--ink-soft); letter-spacing: .003em; }
 .article-body > :first-child { margin-top: 0; }
 .article-body > :last-child { margin-bottom: 0; }

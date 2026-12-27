@@ -742,3 +742,275 @@ it("observes a running background acquisition without a second fetch, even if on
     expect(f.renderer.render).not.toHaveBeenCalled();
   } finally { await f.close(); }
 });
+
+it("keeps the foreground original, media ownership and completed job when an older success arrives last", async () => {
+  const f = fixture();
+  const pending = Promise.withResolvers<void>();
+  try {
+    await f.sync.syncSource(f.source.id);
+    const entry = f.db.listEntries(f.source.id)[0];
+    const page = (value: string) => withArticleDocument({
+      entryId: entry.id, url: entry.url, title: value, renderProfile: "standard",
+      contentHtml: `<p>${value}</p><img src="https://example.com/${value}.png">`
+    });
+    const read = vi.spyOn(f.reader, "read").mockImplementationOnce(async () => {
+      await pending.promise;
+      return page("old");
+    }).mockResolvedValueOnce(page("new"));
+    const save = vi.spyOn(f.db.articles, "save");
+    await f.library.start();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await f.library.read(entry, f.source, { refresh: true });
+    const version = f.db.articles.read(entry.id)?.savedAt;
+    pending.resolve();
+    await f.library["worker"];
+    expect(save).toHaveBeenCalledOnce();
+    expect(f.db.articles.read(entry.id)).toMatchObject({ title: "new", savedAt: version });
+    expect(f.db.articles.ownsImage(entry.id, "https://example.com/old.png")).toBe(false);
+    expect(f.db.articles.image(entry.id, "https://example.com/new.png")).toBe(IMAGE);
+    expect(f.db.articles.acquisitionState(entry)).toBe("done");
+  } finally { pending.resolve(); await f.close(); }
+});
+
+it.each([true, false])("shares a single commit between foreground and background reads (foreground first %s)", async first => {
+  const f = fixture();
+  const gate = Promise.withResolvers<void>();
+  try {
+    const entry = contentNormalizer.normalize({ url: "https://example.com/share", title: "Shared" }, f.source);
+    f.db.saveEntries([entry]);
+    f.db.articles.enqueue(entry.id);
+    const save = vi.spyOn(f.db.articles, "save");
+    const reader = vi.spyOn(f.reader, "read").mockImplementation(async () => {
+      await gate.promise;
+      return withArticleDocument({ entryId: entry.id, title: entry.title, url: entry.url,
+        renderProfile: "standard", contentHtml: "<p>shared original</p>" });
+    });
+    const foreground = first ? f.library.read(entry, f.source) : undefined;
+    if (first) await vi.waitFor(() => expect(reader).toHaveBeenCalledOnce());
+    await f.library.start();
+    await vi.waitFor(() => expect(f.db.articles.acquisitionState(entry)).toBe("running"));
+    const result = foreground ?? f.library.read(entry, f.source);
+    await new Promise(resolve => setImmediate(resolve));
+    gate.resolve();
+    await result;
+    await f.library["worker"];
+    expect(reader).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledOnce();
+    expect(f.db.articles.acquisitionState(entry)).toBe("done");
+  } finally { gate.resolve(); await f.close(); }
+});
+
+it.each([true, false])("uses local Feed documents or one bounded batch response on denial (local %s)", async local => {
+  const f = fixture();
+  const items = Array.from({ length: 4 }, (_, i) => ({ title: "Item " + i, url: "https://example.com/post" + i }));
+  const feed = '<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Feed</title>'
+    + items.map(({title,url}) => `<item><title>${title}</title><link>${url}</link><content:encoded><![CDATA[<p>${title} opening paragraph.</p><p><a href="${url}">[...]</a></p>]]></content:encoded></item>`).join("")
+    + "</channel></rss>";
+  try {
+    f.http.getText.mockImplementation(async url => {
+      if (url !== f.source.url) throw new HttpStatusError(403);
+      return { status: 200, url, text: feed, contentType: "application/rss+xml", etag: '"fresh"' };
+    });
+    const convert = vi.spyOn(f.reader, "readFeedBody");
+    if (local) await f.sync.syncSource(f.source.id);
+    else {
+      const entries = items.map(item => contentNormalizer.normalize(item, f.source));
+      f.db.saveEntries(entries);
+      for (const e of entries) f.db.articles.enqueue(e.id);
+    }
+    const save = vi.spyOn(f.db.articles, "save");
+    await f.library.start();
+    await f.library["worker"];
+    expect(f.http.getText.mock.calls.filter(([url]) => url === f.source.url)).toHaveLength(1);
+    expect(f.http.getText).toHaveBeenCalledTimes(5);
+    expect(convert).toHaveBeenCalledTimes(4);
+    expect(save).toHaveBeenCalledTimes(local ? 0 : 4);
+    const entries = f.db.listEntries(f.source.id);
+    expect(entries).toHaveLength(4);
+    for (const e of entries) {
+      const saved = f.db.articles.read(e.id, "", true);
+      expect(saved?.contentMode).toBe("feed_excerpt");
+      expect(saved?.contentHtml).toContain(e.title + " opening");
+      expect(f.db.articles.excerptRecoveryVersion(e)).toBeDefined();
+    }
+    expect(f.db.articles.nextAcquisitionRetry()).toBeUndefined();
+    expect(f.renderer.render).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it("starts a selected pending document ahead of unrelated work and never waits for a blocked image", async () => {
+  const f = fixture();
+  const image = Promise.withResolvers<string>();
+  const first = Promise.withResolvers<void>();
+  try {
+    const entries = ["first", "other", "selected"].map(title => contentNormalizer.normalize({
+      title, url: "https://example.com/" + title
+    }, f.source));
+    f.db.saveEntries(entries);
+    for (const e of entries) f.db.articles.enqueue(e.id);
+    const [initial, other, selected] = entries;
+    f.db.articles.registerImage(initial.id, "https://example.com/blocked.png", initial.url);
+    f.http.getImageDataUrl.mockImplementation(() => image.promise);
+    const calls: string[] = [];
+    vi.spyOn(f.reader, "read").mockImplementation(async (entry, _source, options) => {
+      calls.push(entry.title + "/" + options?.priority);
+      if (entry.id === initial.id) await first.promise;
+      return withArticleDocument({ entryId: entry.id, title: entry.title, url: entry.url,
+        renderProfile: "standard", contentHtml: "<p>Full article</p>" });
+    });
+    await f.library.start();
+    await vi.waitFor(() => {
+      expect(f.http.getImageDataUrl).toHaveBeenCalledOnce();
+      expect(calls).toHaveLength(1);
+    });
+    const observed = f.library.recoverExcerpt(selected, new AbortController().signal);
+    await vi.waitFor(() => expect(f.library["acquisitionWaiters"].size).toBe(1));
+    first.resolve();
+    await expect(observed).resolves.toMatchObject({ entryId: selected.id });
+    await vi.waitFor(() => expect(f.db.articles.hasOriginal(other.id)).toBe(true));
+    expect(calls).toEqual(["first/background", "selected/foreground", "other/background"]);
+    image.resolve(IMAGE);
+    await f.library["worker"];
+    expect(f.db.articles.image(initial.id, "https://example.com/blocked.png")).toBeUndefined();
+  } finally { first.resolve(); image.resolve(IMAGE); await f.close(); }
+});
+
+it("distinguishes two original commits in the same millisecond without overwriting a newer refresh", async () => {
+  const f = fixture();
+  try {
+    const entry = contentNormalizer.normalize({ title: "Initial", url: "https://example.com/version" }, f.source);
+    f.db.saveEntries([entry]);
+    const page = (title: string) => withArticleDocument({ title, url: entry.url, entryId: entry.id,
+      renderProfile: "standard", contentHtml: `<p>${title}</p>` });
+    vi.useFakeTimers();
+    f.db.articles.save(entry.id, page("base"));
+    const base = f.db.articles.documentVersion(entry)!;
+    expect(f.db.articles.commitRead(entry, "", base, page("new"), true)).toBe("saved");
+    expect(f.db.articles.commitRead(entry, "", base, page("old"), true)).toBe("current");
+    expect(f.db.articles.read(entry.id)?.title).toBe("new");
+  } finally { vi.useRealTimers(); await f.close(); }
+});
+
+it("releases a superseded source claim without charging the replacement's retry budget", async () => {
+  const f = fixture();
+  try {
+    const entry = contentNormalizer.normalize({ title: "Source change", url: "https://example.com/source-change" }, f.source);
+    f.db.saveEntries([entry]);
+    f.db.articles.enqueue(entry.id);
+    const base = f.db.articles.documentVersion(entry)!;
+    const initial = f.db.articles.nextAcquisition()!;
+    expect(f.db.articles.beginAcquisition(initial)).toBe(true);
+    f.db.updateSourceSettings(f.source.id, { title: "Changed", kind: "generic", pollingEnabled: true });
+    const stale = withArticleDocument({ title: "Stale", url: entry.url, entryId: entry.id,
+      renderProfile: "standard", contentHtml: "<p>Stale page</p>" });
+    expect(f.db.articles.commitRead(entry, "", base, stale, false, 1)).toBe("stale");
+    f.db.articles.finishAttempt(entry, 1, base, "http_403");
+    expect(f.db.articles.nextAcquisition()).toMatchObject({ entry_id: entry.id, state: "pending", attempts: 0 });
+    expect(f.db.articles.read(entry.id)).toBeUndefined();
+  } finally { await f.close(); }
+});
+
+it.each(["pause", "dismiss"])("does not run or charge an ineligible queued request after %s and resumes on restoration", async action => {
+  const f = fixture();
+  const release = Promise.withResolvers<void>();
+  try {
+    const entry = contentNormalizer.normalize({ title: "Archived post", url: "https://example.com/resume" }, f.source);
+    f.db.saveEntries([entry]);
+    const store = f.db.articles;
+    store.enqueue(entry.id);
+    const initial = store.nextAcquisition()!;
+    const read = vi.spyOn(f.reader, "read").mockImplementation(async () => {
+      await release.promise;
+      return withArticleDocument({ title: "Result", url: entry.url, entryId: entry.id,
+        renderProfile: "standard", contentHtml: "<p>Article</p>" });
+    });
+    await f.library.start();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    if (action === "pause") f.db.pauseSource(f.source.id, "paused");
+    else f.db.dismissEntry(entry.id);
+    release.resolve();
+    await f.library["worker"];
+    expect(read).toHaveBeenCalledOnce();
+    expect(store.nextAcquisition(entry.id)).toBeUndefined();
+    expect(store.beginAcquisition(initial)).toBe(false);
+    expect(store.read(entry.id)).toBeUndefined();
+    const sql = (f.db as any).db;
+    expect(sql.prepare("SELECT state,attempts FROM article_acquisitions").get()).toEqual({ state: "pending", attempts: 0 });
+    sql.prepare("UPDATE article_acquisitions SET state='failed',next_attempt_at=1").run();
+    expect(store.nextAcquisitionRetry()).toBeUndefined();
+    if (action === "pause") f.db.updateSourceSettings(f.source.id, { title: "Active", kind: "rss", pollingEnabled: true });
+    else f.db.restoreEntry(entry.id);
+    expect(store.nextAcquisitionRetry()).toBe(1);
+    f.library.wake();
+    await f.library["worker"];
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(store.hasOriginal(entry.id)).toBe(true);
+    expect(store.acquisitionState(entry)).toBe("done");
+  } finally { release.resolve(); await f.close(); }
+});
+
+it("shows a concurrently committed full original instead of a late foreground summary", async () => {
+  const f = fixture();
+  const release = Promise.withResolvers<void>();
+  try {
+    const entry = contentNormalizer.normalize({ title: "Race", url: "https://example.com/summary" }, f.source);
+    f.db.saveEntries([entry]);
+    const page = { entryId: entry.id, title: "Article", url: entry.url, renderProfile: "standard" as const };
+    const reader = vi.spyOn(f.reader, "read").mockImplementationOnce(async () => {
+      await release.promise;
+      return { ...page, title: "Late", contentMode: "feed_summary", contentHtml: "<p>Summary only</p>" };
+    }).mockResolvedValueOnce(withArticleDocument({ ...page, contentHtml: "<p>New original</p>" }));
+    const first = f.library.read(entry, f.source);
+    await vi.waitFor(() => expect(reader).toHaveBeenCalledOnce());
+    await f.library.read(entry, f.source, { refresh: true });
+    release.resolve();
+    await expect(first).resolves.toMatchObject({ title: "Article" });
+    expect(f.db.articles.hasOriginal(entry.id)).toBe(true);
+  } finally { release.resolve(); await f.close(); }
+});
+
+it("keeps the original refusal when the storage worker cannot return the local fallback", async () => {
+  const f = fixture();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await f.sync.syncSource(f.source.id);
+    const entry = f.db.listEntries(f.source.id)[0];
+    f.http.getText.mockRejectedValue(new HttpStatusError(403));
+    vi.spyOn(f.db.articles, "read").mockImplementationOnce(() => { throw new Error("local read failure"); });
+    await f.library.start();
+    await f.library["worker"];
+    expect(warn).toHaveBeenCalledWith("本地正文或图片保存未完成，已保留待处理记录。");
+    expect((f.db as any).db.prepare("SELECT state,attempts,failure FROM article_acquisitions").get())
+      .toEqual({ state: "failed", attempts: 1, failure: "http_403" });
+    expect(f.db.articles.read(entry.id)?.contentMode).toBe("feed_body");
+  } finally { warn.mockRestore(); await f.close(); }
+});
+
+it.each([false, true])("persists a foreground refusal with the first fallback and performs no automatic retry on restart (pending %s)", async pending => {
+  const file = location(), f = fixture(file);
+  const entry = contentNormalizer.normalize({ title: "First read", url: "https://example.com/post" }, f.source);
+  try {
+    f.db.saveEntries([entry]);
+    if (pending) f.db.articles.enqueue(entry.id);
+    const get = f.http.getText.getMockImplementation()!;
+    f.http.getText.mockImplementation(async url => {
+      if (url === entry.url) throw new HttpStatusError(403);
+      return get(url);
+    });
+    expect((await f.library.read(entry, f.source)).contentMode).toBe("feed_body");
+    expect((f.db as any).db.prepare("SELECT state,failure,attempts FROM article_acquisitions").get())
+      .toEqual({ state: "failed", failure: "http_403", attempts: 0 });
+    await f.library.start();
+    await f.library["worker"];
+    expect(f.http.getText.mock.calls.map(([url]) => url)).toEqual([entry.url, f.source.url]);
+  } finally { await f.close(); }
+  const fresh = fixture(file);
+  try {
+    await fresh.library.start();
+    expect((await fresh.library.read(entry, fresh.source)).contentMode).toBe("feed_body");
+    await fresh.library.onNetworkRestored();
+    await fresh.library["worker"];
+    expect(fresh.http.getText).not.toHaveBeenCalled();
+    expect(fresh.db.articles.nextAcquisitionRetry()).toBeUndefined();
+  } finally { await fresh.close(); }
+});

@@ -3,6 +3,7 @@ import type { Entry } from "../shared/types";
 import { errorMessage } from "./errors";
 
 export type EntryMutationField = "read" | "favorite";
+export type EntryCommit = { entryId: string; field: EntryMutationField; value: boolean; revision: number };
 export type EntryMutationPending = (entryId: string, field: EntryMutationField) => boolean;
 type PendingMutation = { value: boolean; result: Promise<boolean> };
 
@@ -12,7 +13,7 @@ type PendingMutation = { value: boolean; result: Promise<boolean> };
  */
 export function useEntryMutations({ onCommitted, reload, createErrorReporter }: {
   onCommitted: (entryId: string, field: EntryMutationField, value: boolean) => void;
-  reload: () => Promise<void>;
+  reload: (commit?: EntryCommit) => Promise<void>;
   createErrorReporter: () => (message: string) => void;
 }) {
   const pending = useRef(new Map<string, PendingMutation>());
@@ -36,9 +37,11 @@ export function useEntryMutations({ onCommitted, reload, createErrorReporter }: 
     // Install the command before starting IPC, so calls in the same event or
     // StrictMode effect replay observe the same pending intent.
     const result = (previous?.result ?? Promise.resolve()).then(async () => {
+      let revision: number | undefined;
       try {
-        if (field === "read") await window.reader.markRead(entry.id, value);
-        else await window.reader.markFavorite(entry.id, value);
+        revision = field === "read"
+          ? await window.reader.markRead(entry.id, value)
+          : await window.reader.markFavorite(entry.id, value);
       } catch (error) {
         if (mounted.current) reportError(errorMessage(error));
         return false;
@@ -47,7 +50,7 @@ export function useEntryMutations({ onCommitted, reload, createErrorReporter }: 
         onCommitted(entry.id, field, value);
         // A read-model failure has its own error/retry UI. It must not turn
         // a committed write into a failed mutation or cause it to be repeated.
-        await reload().catch(() => undefined);
+        await reload(revision === undefined ? undefined : { entryId: entry.id, field, value, revision }).catch(() => undefined);
       }
       return true;
     }).finally(() => {

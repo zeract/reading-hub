@@ -1,5 +1,9 @@
 import type { ReadingDatabase } from "./database";
 import type { RewriteStore } from "./persistence/rewrite-store";
+
+/** Both ends of the storage channel classify content failures without loading the document parser. */
+export class ArticlePersistenceContentError extends Error {}
+
 /** Host-owned semantic operations only. No SQL, closures or remote names. */
 export const databaseWriteMethods = ["markRead", "markFavorite", "beginLibrarySession", "createSource", "createSources", "createSourceWithEntries", "updateSourceSettings", "pauseSource", "resumeLegacyAutoPausedSources", "setSubscribed", "deleteSource", "dismissEntry", "restoreEntry", "updateSubscriptionScope", "saveAccount", "deleteAccount", "expediteNetworkFailures", "rescheduleLegacyRobotsFailure", "updateCalibratedRule", "commitSync", "commitSyncFailure", "prepareSourceMaintenance", "runStartupMaintenance"] as const satisfies readonly (keyof ReadingDatabase)[];
 export type DatabaseWriteMethod = typeof databaseWriteMethods[number];

@@ -1,6 +1,6 @@
 import { readerFailureDiagnostic, type ReaderDiagnostic } from "./reader-diagnostics";
 
-import { TRANSIENT_ACQUISITION_FAILURES } from "./article-acquisition-policy";
+import { isAcquisitionDenied, TRANSIENT_ACQUISITION_FAILURES } from "./article-acquisition-policy";
 export { MAX_ACQUISITION_ATTEMPTS, TRANSIENT_ACQUISITION_FAILURES, acquisitionRetryAt } from "./article-acquisition-policy";
 
 function diagnosticCode(diagnostic: ReaderDiagnostic): string {
@@ -14,8 +14,7 @@ export function acquisitionFailure(error: unknown): string {
 /** A readable Feed must not erase why the original was unavailable. */
 export function fallbackAcquisitionFailure(diagnostics: ReaderDiagnostic[]): string {
   const original = diagnostics.filter(diagnostic => diagnostic.stage !== "feed");
-  const denied = original.find(diagnostic => ["access_challenge", "robots_disallowed"].includes(diagnostic.reason)
-    || diagnostic.status !== undefined && [401, 403, 404, 410].includes(diagnostic.status));
+  const denied = original.find(diagnostic => isAcquisitionDenied(diagnosticCode(diagnostic)));
   const transient = original.find(diagnostic => TRANSIENT_ACQUISITION_FAILURES.includes(diagnosticCode(diagnostic) as typeof TRANSIENT_ACQUISITION_FAILURES[number]));
   return denied ? diagnosticCode(denied)
     : transient ? diagnosticCode(transient) : original.length ? diagnosticCode(original[0]) : "feed_only";

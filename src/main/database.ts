@@ -1249,12 +1249,23 @@ export class ReadingDatabase {
     return { inserted, identityConflicts };
   }
 
-  markRead(entryId: string, read: boolean): void {
-    this.db.prepare("UPDATE entries SET is_read = ? WHERE id = ?").run(Number(read), entryId);
+  // Read the revision on the writer while it still owns the transaction.
+  // A later read on the main connection could include an unrelated sync.
+  private markEntry(entryId: string, column: "is_read" | "is_favorite", value: boolean): number | undefined {
+    return this.db.transaction(() => {
+      const before = this.getLibraryRevision();
+      const result = this.db.prepare(`UPDATE entries SET ${column} = ? WHERE id = ?`).run(Number(value), entryId);
+      const revision = this.getLibraryRevision();
+      return result.changes === 1 && revision === before + 1 ? revision : undefined;
+    }).immediate();
   }
 
-  markFavorite(entryId: string, favorite: boolean): void {
-    this.db.prepare("UPDATE entries SET is_favorite = ? WHERE id = ?").run(Number(favorite), entryId);
+  markRead(entryId: string, read: boolean): number | undefined {
+    return this.markEntry(entryId, "is_read", read);
+  }
+
+  markFavorite(entryId: string, favorite: boolean): number | undefined {
+    return this.markEntry(entryId, "is_favorite", favorite);
   }
 
   getCollectionKind(sourceId: string): "initial" | "recovery" | "live" {

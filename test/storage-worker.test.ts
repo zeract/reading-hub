@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { buildSync } from "esbuild";
+import { buildSync, type BuildOptions } from "esbuild";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,9 +9,15 @@ import { StorageWorkerClient } from "../src/main/storage-worker-client";
 import { withArticleDocument } from "../src/main/article-document";
 
 const directory=mkdtempSync(path.join(tmpdir(),"storage-worker-test-")), workerFile=path.join(directory,"worker.cjs");
+const startupWorkerFile = path.join(directory, "startup.cjs");
 beforeAll(()=>{
  symlinkSync(path.resolve("node_modules"),path.join(directory,"node_modules"),"dir");
- buildSync({entryPoints:[path.resolve("src/main/storage-worker.ts")],outfile:workerFile,bundle:true,platform:"node",format:"cjs",external:["better-sqlite3"],logLevel:"silent"});
+ const common = {entryPoints:[path.resolve("src/main/storage-worker.ts")],bundle:true,platform:"node",format:"cjs",external:["better-sqlite3"],logLevel:"silent"} satisfies BuildOptions;
+ buildSync({...common, outfile:workerFile});
+ // A validation-only worker must not need any document parser initialization.
+ const parser = path.join(directory, "unexpected-parser.cjs");
+ writeFileSync(parser, 'throw Error("Document parser loaded during startup")');
+ buildSync({...common, outfile:startupWorkerFile, alias:{cheerio:parser}});
 });
 afterAll(()=>rmSync(directory,{recursive:true,force:true}));
 
@@ -57,9 +63,9 @@ it("drains ordered writes on close, preserves owned assets, and cannot resurrect
  await expect(worker.call("pendingMedia")).rejects.toThrow("存储工作线程");
 });
 
-it("keeps complete startup checks, upgrades only valid libraries, and leaves corrupt files untouched",async()=>{
+it("checks and upgrades libraries without loading document parsers or modifying corrupt files",async()=>{
  const canonical=path.join(directory,"canonical"),file=path.join(canonical,"reading-hub.sqlite");
- const worker=new StorageWorkerClient(undefined,workerFile);
+ const worker=new StorageWorkerClient(undefined,startupWorkerFile);
  try{
   expect((await worker.prepare({canonicalDirectory:canonical,legacyDirectories:[]})).kind).toBe("fresh");
   expect((await worker.prepare({canonicalDirectory:canonical,legacyDirectories:[]})).kind).toBe("canonical");
@@ -100,7 +106,7 @@ it("blocks foreign-key violations before preparing a library for writes",async()
  const db=new ReadingDatabase(file),source=db.createSource({url:"https://example.com/fk",kind:"rss",title:"Feed",pollingEnabled:true});
  db.saveEntries([{id:"fk-entry",sourceId:source.id,url:"https://example.com/fk/post",canonicalUrl:"https://example.com/fk/post",title:"Keep",contentHash:"h",read:false,favorite:false,createdAt:1}]);
  const raw=(db as unknown as {db:Sqlite.Database}).db;raw.pragma("foreign_keys=OFF");raw.exec("UPDATE entries SET source_id='missing' WHERE id='fk-entry'");db.close();
- const worker=new StorageWorkerClient(undefined,workerFile);
+ const worker=new StorageWorkerClient(undefined,startupWorkerFile);
  try{const result=await worker.prepare({canonicalDirectory:canonical,legacyDirectories:[]});expect(result.kind).toBe("blocked");const check=new Sqlite(file,{readonly:true});try{expect(check.prepare("SELECT source_id FROM entries WHERE id='fk-entry'").get()).toEqual({source_id:"missing"})}finally{check.close()}}
  finally{await worker.close()}
 });
@@ -113,11 +119,25 @@ it("serializes foreground mutations and atomic sync commits without blocking the
  const raw=(db as unknown as {db:Sqlite.Database}).db;raw.exec("BEGIN IMMEDIATE");let released=false;
  const timer=setTimeout(()=>{raw.exec("COMMIT");released=true;},60);
  try{
-  await db.write("markRead",entry.id,true);expect(released).toBe(true);expect(db.getEntry(entry.id)?.read).toBe(true);
+  const previous=db.getLibraryRevision();
+  const revisions=await Promise.all([db.write("markRead",entry.id,true),db.write("markFavorite",entry.id,true)]);
+  expect(released).toBe(true);
+  expect(revisions).toEqual([previous+1,previous+2]);
+  expect(db.getEntry(entry.id)).toMatchObject({read:true,favorite:true});
+  expect(db.getLibraryCounts()).toMatchObject({unread:0,favorite:1});
+  expect(db.getLibraryRevision()).toBe(previous+2);
+  raw.exec("CREATE TRIGGER fail_flag AFTER UPDATE OF is_favorite ON entries BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+  await expect(db.write("markFavorite",entry.id,false)).rejects.toThrow("存储工作线程");
+  expect(db.getEntry(entry.id)?.favorite).toBe(true);
+  expect(db.getLibraryRevision()).toBe(previous+2);
+  raw.exec("DROP TRIGGER fail_flag");
   const subscription=db.getSubscriptionForSource(source.id)!;
   await db.write("commitSync",{source,subscription,outcome:{entries:[],notModified:true,etag:"fixture"},accepted:[],identityNamespaces:[],maintain:false});
   expect(db.getSource(source.id)?.etag).toBe("fixture");
   await db.write("deleteSource",source.id);
+  const deleted=db.getLibraryRevision();
+  expect(await db.write("markRead",entry.id,false)).toBeUndefined();
+  expect(db.getLibraryRevision()).toBe(deleted);
   await expect(db.write("commitSync",{source,subscription,outcome:{entries:[]},accepted:[entry],identityNamespaces:[],maintain:false})).rejects.toThrow("取消");
   expect(db.getEntry(entry.id)).toBeUndefined();
  }finally{clearTimeout(timer);if(raw.inTransaction)raw.exec("ROLLBACK");await worker.close();db.close();}
@@ -201,4 +221,43 @@ it.each(["delete","pause","foreground","recover","visible-card"])("rechecks exce
     const task=(db as any).db.prepare("SELECT state FROM article_acquisitions WHERE entry_id=?").get(entry.id);
     expect(task?.state).toBe(action==="delete"?undefined:action==="pause"?"failed":"done");
   } finally {await worker.close();db.close();}
+});
+
+it("guards versions, claim generations and media ownership inside the storage worker", async () => {
+  const file = path.join(directory, "guarded-read.sqlite");
+  const db = new ReadingDatabase(file);
+  const source = db.createSource({ url: "https://example.org/feed", kind: "rss", title: "Source", pollingEnabled: true });
+  const url = "https://example.org/post";
+  const entry = { id: "guarded", sourceId: source.id, url, canonicalUrl: url, title: "Article", contentHash: "a",
+    read: false, favorite: false, createdAt: 1 };
+  db.saveEntries([entry]);
+  const worker = new StorageWorkerClient(file, workerFile);
+  const article = (title: string) => withArticleDocument({ entryId: entry.id, title, url, renderProfile: "standard",
+    contentHtml: `<p>${title}</p><img src="https://example.org/${title}.png">` });
+  try {
+    const base = (await worker.call("documentVersion", entry))!;
+    await worker.call("enqueue", entry.id);
+    const pending = (await worker.call("nextAcquisition"))!;
+    expect(await worker.call("beginAcquisition", pending)).toBe(true);
+    await worker.call("finishAttempt", entry, 2, base, "timeout");
+    expect(db.articles.acquisitionState(entry)).toBe("running");
+    expect(await worker.call("commitRead", entry, "", base, article("old"), false, 2)).toBe("stale");
+    expect(db.articles.read(entry.id)).toBeUndefined();
+    expect(await worker.call("commitRead", entry, "", base, article("new"), true)).toBe("saved");
+    expect(await worker.call("commitRead", entry, "", base, article("old"), false, 1)).toBe("current");
+    await worker.call("finishAttempt", entry, 1, base, "network");
+    expect(db.articles.read(entry.id)?.title).toBe("new");
+    expect(db.articles.ownsImage(entry.id, "https://example.org/new.png")).toBe(true);
+    expect(db.articles.ownsImage(entry.id, "https://example.org/old.png")).toBe(false);
+    expect(db.articles.acquisitionState(entry)).toBe("done");
+    const next = (await worker.call("documentVersion", entry))!;
+    expect(await worker.call("commitRead", entry, "", next, article("latest"), true)).toBe("saved");
+    expect(await worker.call("commitRead", entry, "", next, article("obsolete"), true)).toBe("current");
+    expect(db.articles.read(entry.id)?.title).toBe("latest");
+    db.deleteSource(source.id);
+    expect(await worker.call("commitRead", entry, "", next, article("deleted"), true)).toBe("stale");
+    expect(db.articles.read(entry.id)).toBeUndefined();
+    expect(db.articles.acquisitionState(entry)).toBeUndefined();
+    expect(db.articles.ownsImage(entry.id, "https://example.org/latest.png")).toBe(false);
+  } finally { await worker.close(); db.close(); }
 });

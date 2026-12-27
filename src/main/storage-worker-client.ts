@@ -1,11 +1,10 @@
 import type {ReadingDatabase} from "./database";
 import type {RewriteStore} from "./persistence/rewrite-store";
-import type {DatabaseWriteMethod,RewriteMethod} from "./library-write-contract";
+import { ArticlePersistenceContentError, type DatabaseWriteMethod, type RewriteMethod } from "./library-write-contract";
 import {SyncCancelledError} from "./sync-state";
 import { Worker } from "node:worker_threads";
 import path from "node:path";
 import type { ArticleStore } from "./persistence/article-store";
-import { ArticlePersistenceContentError } from "./persistence/article-store";
 import type { DataLocationResolverOptions, DataLocationResolution } from "./data-location-migration";
 
 type StoreMethod = keyof ArticleStore;
