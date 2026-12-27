@@ -41,7 +41,7 @@ export class RewriteStore {
         if(row.result_json) {
             try {
                 result=decodeRewriteResult(row.result_json);
-                const migrated=encodeRewriteResult(result);
+                const migrated=this.db.readonly ? row.result_json : encodeRewriteResult(result);
                 if(migrated!==row.result_json) this.db.transaction(()=>{
                     this.db.prepare("INSERT OR IGNORE INTO rewrite_migration_backups VALUES (?,?)").run(entryId,row.result_json);
                     this.db.prepare("UPDATE article_rewrites SET result_json=? WHERE entry_id=? AND result_json=?").run(migrated,entryId,row.result_json);

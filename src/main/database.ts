@@ -401,12 +401,20 @@ export class ReadingDatabase {
     }
   }
 
-  constructor(filePath: string) {
-    this.db = new Database(filePath);
+  constructor(filePath: string, mode: "initialize" | "readonly" | "verified" = "initialize") {
+    this.db = new Database(filePath, { readonly: mode === "readonly", fileMustExist: mode !== "initialize" });
     try {
-      this.db.pragma("journal_mode = WAL");
       this.db.pragma("foreign_keys = ON");
-      migrateDatabaseSchema(this.db);
+      if (mode === "initialize") {
+        this.db.pragma("journal_mode = WAL");
+        migrateDatabaseSchema(this.db);
+      } else {
+        // The preview and serving connections may neither create nor upgrade
+        // the library. Counts must use the same last visit before and after
+        // the startup transaction, without advancing it on a failed check.
+        const row = this.db.prepare("SELECT last_visit_at FROM library_state WHERE id=1").get() as { last_visit_at: number | null };
+        this.previousVisitAt = row.last_visit_at ?? this.previousVisitAt;
+      }
       this.rewrites = new RewriteStore(this.db);
       this.articles = new ArticleStore(this.db);
       this.publishedRevision = this.getLibraryRevision();
@@ -930,6 +938,15 @@ export class ReadingDatabase {
     return row ? this.withOrigins([entryFromRow(row)])[0] : undefined;
   }
 
+  /** A deferred action must still target the entry selected before maintenance. */
+  requireCurrentEntry(entry: Pick<Entry, "id" | "sourceId" | "createdAt" | "url">): Entry {
+    const current = this.getEntry(entry.id);
+    if (!current || current.url !== entry.url || current.sourceId !== entry.sourceId || current.createdAt !== entry.createdAt) {
+      throw new Error("这篇内容已不存在。请刷新列表后重试。");
+    }
+    return current;
+  }
+
   /** Indexed exact identity lookup; missing dates remain eligible for enrichment. */
   getPublishedAtByCanonicalUrl(canonicalUrl: string): number | undefined {
     const row = this.db.prepare("SELECT published_at FROM entries WHERE canonical_url = ?")
@@ -1251,8 +1268,10 @@ export class ReadingDatabase {
 
   // Read the revision on the writer while it still owns the transaction.
   // A later read on the main connection could include an unrelated sync.
-  private markEntry(entryId: string, column: "is_read" | "is_favorite", value: boolean): number | undefined {
+  private markEntry(entryId: string, column: "is_read" | "is_favorite", value: boolean,
+    expected?: Pick<Entry, "sourceId" | "createdAt" | "url">): number | undefined {
     return this.db.transaction(() => {
+      if (expected) this.requireCurrentEntry({ ...expected, id: entryId });
       const before = this.getLibraryRevision();
       const result = this.db.prepare(`UPDATE entries SET ${column} = ? WHERE id = ?`).run(Number(value), entryId);
       const revision = this.getLibraryRevision();
@@ -1260,12 +1279,12 @@ export class ReadingDatabase {
     }).immediate();
   }
 
-  markRead(entryId: string, read: boolean): number | undefined {
-    return this.markEntry(entryId, "is_read", read);
+  markRead(entryId: string, read: boolean, expected?: Pick<Entry, "sourceId" | "createdAt" | "url">): number | undefined {
+    return this.markEntry(entryId, "is_read", read, expected);
   }
 
-  markFavorite(entryId: string, favorite: boolean): number | undefined {
-    return this.markEntry(entryId, "is_favorite", favorite);
+  markFavorite(entryId: string, favorite: boolean, expected?: Pick<Entry, "sourceId" | "createdAt" | "url">): number | undefined {
+    return this.markEntry(entryId, "is_favorite", favorite, expected);
   }
 
   getCollectionKind(sourceId: string): "initial" | "recovery" | "live" {

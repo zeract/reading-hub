@@ -12,5 +12,9 @@ export function storageWorkerFixture(actual: typeof WorkerModule): typeof Worker
  symlinkSync(path.resolve("node_modules"),path.join(directory,"node_modules"),"dir");
  buildSync({entryPoints:[path.resolve("src/main/storage-worker.ts")],outfile:file,bundle:true,platform:"node",format:"cjs",external:["better-sqlite3"],logLevel:"silent"});
  afterAll(()=>rmSync(directory,{recursive:true,force:true}));
- return {...actual,StorageWorkerClient:class extends actual.StorageWorkerClient {constructor(databasePath?:string){super(databasePath,file)}}};
+ return {...actual,StorageWorkerClient:class extends actual.StorageWorkerClient {
+   constructor(databasePath?:string, _file?:string, preview?:ConstructorParameters<typeof actual.StorageWorkerClient>[2]){
+     super(databasePath,file,preview);
+   }
+ }};
 }

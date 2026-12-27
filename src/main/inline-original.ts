@@ -77,7 +77,7 @@ export class InlineOriginalPages {
 
   constructor(private readonly articles: ArticleLibrary, private readonly robots: RobotsPolicy) {}
 
-  async open(owner: WebContents, id: string, entry: Entry, bounds: OriginalPageBounds): Promise<OriginalPageResult> {
+  async open(owner: WebContents, id: string, entry: Entry, bounds: OriginalPageBounds, startup?: Promise<void>): Promise<OriginalPageResult> {
     const parent = BrowserWindow.fromWebContents(owner);
     if (!parent || parent.webContents !== owner || parent.isDestroyed()) throw new Error("阅读窗口已关闭。");
     const target = assertPublicUrl(entry.url);
@@ -105,6 +105,9 @@ export class InlineOriginalPages {
     owner.once("destroyed", close);
     owner.once("did-start-navigation", close);
     try {
+      // Register the panel before waiting so close/position stay effective.
+      if (startup) await awaitWithAbort(startup, signal);
+      throwIfAborted(signal);
       const version = await this.articles.inlineOriginalVersion(entry);
       throwIfAborted(signal);
       if (!version) throw new Error("文章状态已更新，请重新打开文章。");

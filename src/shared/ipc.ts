@@ -80,7 +80,7 @@ export const IPC_CHANNELS = {
     isFullscreen: "window:is-fullscreen",
     fullscreenChanged: "window:fullscreen-changed"
   },
-  app: { openExternal: "app:open-external" },
+  app: { openExternal: "app:open-external", ready: "app:ready" },
   zhihu: { connect: "zhihu:connect", followLogin: "zhihu:follow-login" },
   academic: { search: "academic:search", subscribe: "academic:subscribe" }
 } as const;
@@ -94,6 +94,7 @@ export type OriginalPageAction = "open" | "position" | "close";
 
 /** Renderer-safe surface exposed by preload through `window.reader`. */
 export interface ReaderApi {
+  whenLibraryReady(): Promise<void>;
   getArticleRewrite(entryId: string,metadataOnly?:boolean): Promise<ArticleRewrite | undefined>;
   generateArticleRewrite(entryId: string): Promise<ArticleRewrite>;
   cancelArticleRewrite(entryId: string): Promise<ArticleRewrite | undefined>;

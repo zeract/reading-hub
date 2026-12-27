@@ -5,6 +5,8 @@ import type { RewriteStore } from "./persistence/rewrite-store";
 export class ArticlePersistenceContentError extends Error {}
 
 /** Host-owned semantic operations only. No SQL, closures or remote names. */
+export const libraryQueries = ["getLibraryCounts", "listEntryPage"] as const satisfies readonly (keyof ReadingDatabase)[];
+export type LibraryQuery = typeof libraryQueries[number];
 export const databaseWriteMethods = ["markRead", "markFavorite", "beginLibrarySession", "createSource", "createSources", "createSourceWithEntries", "updateSourceSettings", "pauseSource", "resumeLegacyAutoPausedSources", "setSubscribed", "deleteSource", "dismissEntry", "restoreEntry", "updateSubscriptionScope", "saveAccount", "deleteAccount", "expediteNetworkFailures", "rescheduleLegacyRobotsFailure", "updateCalibratedRule", "commitSync", "commitSyncFailure", "prepareSourceMaintenance", "runStartupMaintenance"] as const satisfies readonly (keyof ReadingDatabase)[];
 export type DatabaseWriteMethod = typeof databaseWriteMethods[number];
 export const rewriteMethods = ["settings", "configure", "get", "enqueue", "next", "recover", "progress", "finish", "checkpoint", "checkpointDocument", "saveCheckpoint", "hasLegacyCheckpoint", "structuredCheckpoint", "saveStructuredCheckpoint", "cancel", "remove", "fail"] as const satisfies readonly (keyof RewriteStore)[];

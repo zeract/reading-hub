@@ -1,3 +1,4 @@
+import { MetadataImage } from "./startup-media";
 import { InlineOriginal } from "./inline-original";
 import { isFeedDocument } from "../shared/types";
 import {ArticleBody} from "./article-body";
@@ -469,7 +470,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
               {article.coverImageUrl && !article.document?.cover && <button type="button" className="reader-cover-button" onClick={(event) => {
                 const image = event.currentTarget.querySelector("img");
                 if (image) previewImage(image);
-              }} aria-label="放大封面图片"><img className="reader-cover" src={article.coverImageUrl} alt="" /></button>}
+              }} aria-label="放大封面图片"><MetadataImage className="reader-cover" src={article.coverImageUrl} /></button>}
               <ArticleBody bodyRef={articleBodyElement} document={article.document} html={article.contentHtml} sourceUrl={article.url} onClick={handleContentClick} onKeyDown={handleContentKeyDown} onKeyUp={captureArticleSelection} onMouseUp={captureArticleSelection} />
           </div>
         </article>}

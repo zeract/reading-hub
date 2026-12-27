@@ -1,11 +1,11 @@
 import type {ReadingDatabase} from "./database";
 import type {RewriteStore} from "./persistence/rewrite-store";
-import { ArticlePersistenceContentError, type DatabaseWriteMethod, type RewriteMethod } from "./library-write-contract";
+import { ArticlePersistenceContentError, type DatabaseWriteMethod, type LibraryQuery, type RewriteMethod } from "./library-write-contract";
 import {SyncCancelledError} from "./sync-state";
 import { Worker } from "node:worker_threads";
 import path from "node:path";
 import type { ArticleStore } from "./persistence/article-store";
-import type { DataLocationResolverOptions, DataLocationResolution } from "./data-location-migration";
+import type { DataLocationResolverOptions, DataLocationResolution, LibrarySnapshot } from "./data-location-migration";
 
 type StoreMethod = keyof ArticleStore;
 type Pending = { resolve(value: unknown): void; reject(error: Error): void };
@@ -21,10 +21,11 @@ export class StorageWorkerClient {
   private failure?: Error;
   private closePromise?: Promise<void>;
   private exited = Promise.resolve();
-  constructor(private readonly databasePath?: string, private readonly workerFile = path.join(__dirname, "storage-worker.js")) {}
+  constructor(private readonly databasePath?: string, private readonly workerFile = path.join(__dirname, "storage-worker.js"),
+    private readonly preview?: LibrarySnapshot) {}
   private connect(): void {
     if (this.worker) return;
-    const worker = this.worker = new Worker(this.workerFile, { workerData: { databasePath: this.databasePath } });
+    const worker = this.worker = new Worker(this.workerFile, { workerData: { databasePath: this.databasePath, preview: this.preview } });
     worker.on("message", (reply: { id: number; value?: unknown; error?: "content" | "storage" | "cancelled" | "domain"; message?: string }) => {
       const task = this.pending.get(reply.id);
       if (!task) return;
@@ -42,6 +43,9 @@ export class StorageWorkerClient {
   call<K extends StoreMethod>(method: K, ...args: Parameters<ArticleStore[K]>): Promise<ReturnType<ArticleStore[K]>> {
     return this.send(method, args) as Promise<ReturnType<ArticleStore[K]>>;
   }
+  query<K extends LibraryQuery>(method: K, ...args: Parameters<ReadingDatabase[K]>): Promise<ReturnType<ReadingDatabase[K]>> {
+    return this.send("query:" + method, args) as Promise<ReturnType<ReadingDatabase[K]>>;
+  }
   database<K extends DatabaseWriteMethod>(method:K,...args:Parameters<ReadingDatabase[K]>):Promise<ReturnType<ReadingDatabase[K]>>{
     return this.send("database:"+method,args) as Promise<ReturnType<ReadingDatabase[K]>>;
   }
@@ -51,10 +55,16 @@ export class StorageWorkerClient {
   prepare(options: Omit<DataLocationResolverOptions, "now">): Promise<DataLocationResolution> {
     return this.send("prepare", [options]) as Promise<DataLocationResolution>;
   }
+  preflight(options: Omit<DataLocationResolverOptions, "now">): Promise<LibrarySnapshot | undefined> {
+    return this.send("preflight", [options]) as Promise<LibrarySnapshot | undefined>;
+  }
+  async verifyPreview(): Promise<void> { await this.send("verifyPreview", []); }
+  async openPreview(): Promise<void> { await this.send("openPreview", []); }
+  async enableWrites(): Promise<void> { await this.send("enableWrites", []); }
   private send(method: string, args: unknown[], closing = false): Promise<unknown> {
     if (this.failure || this.closing && !closing) return Promise.reject(this.failure ?? new Error(STORAGE_ERROR));
     // Downloads already have bounded concurrency; also bound host admission.
-    if (!closing && this.pending.size >= 64) return Promise.reject(new Error("本地保存任务繁忙，请稍后重试。"));
+    if (!closing && method !== "enableWrites" && this.pending.size >= 64) return Promise.reject(new Error("本地保存任务繁忙，请稍后重试。"));
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
       try {
@@ -83,9 +93,22 @@ export class StorageWorkerClient {
   }
 }
 
-/** Keep all full safety checks and upgrade backups, outside Electron's loop. */
-export async function prepareStartupLibrary(options: Omit<DataLocationResolverOptions, "now">): Promise<DataLocationResolution> {
+export type PreviewStartup = { kind: "preview"; databasePath: string; snapshot: LibrarySnapshot; verified: Promise<void> };
+
+/** The full scan stays on a separate worker so reads never queue behind it.
+ * A prepared library has already completed all required checks and upgrades. */
+export async function prepareStartupLibrary(options: Omit<DataLocationResolverOptions, "now">): Promise<DataLocationResolution | PreviewStartup> {
   const worker = new StorageWorkerClient();
-  try { return await worker.prepare(options); }
-  finally { await worker.close(); }
+  let background = false;
+  try {
+    const snapshot = await worker.preflight(options);
+    if (!snapshot) return await worker.prepare(options);
+    const verified = worker.verifyPreview().finally(() => worker.close());
+    // An invalid small database may fail before the service modules load.
+    void verified.catch(() => undefined);
+    background = true;
+    return { kind: "preview", databasePath: snapshot.databasePath, snapshot, verified };
+  } finally {
+    if (!background) await worker.close();
+  }
 }

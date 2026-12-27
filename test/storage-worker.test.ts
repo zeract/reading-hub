@@ -261,3 +261,25 @@ it("guards versions, claim generations and media ownership inside the storage wo
     expect(db.articles.ownsImage(entry.id, "https://example.org/latest.png")).toBe(false);
   } finally { await worker.close(); db.close(); }
 });
+
+it("does not enable a different database after a successful scan or create a replacement on deletion", async () => {
+  const root = path.join(directory, "handoff");
+  const validator = new StorageWorkerClient(undefined, startupWorkerFile);
+  const options = { canonicalDirectory: root, legacyDirectories: [] };
+  try {
+    const { databasePath } = await validator.prepare(options);
+    const snapshot = await validator.preflight(options);
+    expect(snapshot).toBeDefined();
+    const reader = new StorageWorkerClient(databasePath, workerFile, snapshot);
+    try {
+      await reader.openPreview();
+      await validator.verifyPreview();
+      const { renameSync, existsSync } = await import("node:fs");
+      renameSync(databasePath, databasePath + ".kept");
+      await expect(reader.enableWrites()).rejects.toThrow("本地存储");
+      await expect(reader.database("beginLibrarySession")).rejects.toThrow("本地存储");
+      expect(existsSync(databasePath)).toBe(false);
+      expect(existsSync(databasePath + ".kept")).toBe(true);
+    } finally { await reader.close(); }
+  } finally { await validator.close(); }
+});

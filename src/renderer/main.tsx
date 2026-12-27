@@ -1,6 +1,7 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { StartupMedia } from "./startup-media";
 import "katex/dist/katex.min.css";
 import "./styles.css";
 
@@ -41,6 +42,6 @@ const readerBridge = (window as Window & { reader?: unknown }).reader;
 
 createRoot(rootElement).render(
   <StrictMode>
-    {readerBridge ? <RendererErrorBoundary><App /></RendererErrorBoundary> : <RendererStartupFallback bridgeMissing />}
+    {readerBridge ? <RendererErrorBoundary><StartupMedia><App /></StartupMedia></RendererErrorBoundary> : <RendererStartupFallback bridgeMissing />}
   </StrictMode>
 );

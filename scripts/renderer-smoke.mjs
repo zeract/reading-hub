@@ -77,6 +77,7 @@ let importRequests = 0;
 let subscriptionWrites = 0;
 let emptyLibrary = false;
 let libraryPageFailure = false;
+let libraryCountFailure = false;
 let completeFullscreenSnapshot;
 let fullscreenSnapshotRequested;
 const fullscreenSnapshotStarted = new Promise((resolve) => { fullscreenSnapshotRequested = resolve; });
@@ -198,6 +199,7 @@ const channels = [
     event.sender.send("ai:stream", { requestId: payload.requestId, type: "complete", answer: { provider: "openai", model: "fixture", text: aiAnswer } });
   }],
   ["ai:cancel-stream", (_event, requestId) => { cancelledAiRequests.add(requestId); }],
+  ["app:ready", () => undefined],
   ["library:revision", () => database.getLibraryRevision()],
   ["source:list", () => emptyLibrary ? [] : database.listSources()],
   ["source:load-icon", () => {
@@ -219,7 +221,10 @@ const channels = [
     if (pauseLibraryPage) return new Promise((resolve) => { completeLibraryPage = () => resolve({ entries: [] }); libraryPageRequested?.(); });
     return emptyLibrary ? { entries: [] } : database.listEntryPage(smallLibraryPages ? { ...query, pageSize: 1 } : query);
   }],
-  ["entry:counts", () => emptyLibrary ? { unread: 0, favorite: 0, today: 0 } : database.getLibraryCounts()],
+  ["entry:counts", () => {
+    if (libraryCountFailure) throw new Error("Synthetic library failure");
+    return emptyLibrary ? { unread: 0, favorite: 0, today: 0 } : database.getLibraryCounts();
+  }],
   ["entry:read", (_event, id, read) => database.markRead(id, read)],
   ["entry:favorite", (_event, id, favorite) => {
     favoriteWrites++;
@@ -1280,8 +1285,9 @@ async function runChecks() {
   await evaluate("document.querySelector('.entry-search-clear').click()");
   await waitFor(window, "document.querySelectorAll('.entry-card').length === 3");
   assert(contentReadRequests === readsBeforeBackgroundChange, "Filtering and restoring the list must not fetch the selected article again.");
-  // A committed flag must remain usable even if the following list read fails.
-  libraryPageFailure = true;
+  // Flag commits patch the row and refresh counts. Fail that actual read:
+  // a contiguous favorite toggle need not request any page at all.
+  libraryCountFailure = true;
   await evaluate("document.querySelector('.reader-view .favorite-button').click()");
   await waitFor(window, "document.querySelector('.notice')?.textContent.includes('Synthetic library failure') && !document.querySelector('.reader-view .favorite-button').disabled");
   assert(!database.getEntry("success").favorite, "The favorite write must have committed before the read failure.");
@@ -1289,7 +1295,7 @@ async function runChecks() {
   await evaluate("document.querySelector('[aria-label=\"在应用内阅读：Readable fixture\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && document.querySelector('.entry-card.selected h2')?.textContent === 'Readable fixture'");
   assert(await evaluate("document.querySelector('.reader-view .favorite-button')?.getAttribute('aria-pressed') === 'false' && document.querySelector('.entry-card.selected [aria-label=\"收藏\"]')?.textContent === '☆'"), "Reopening a card after a list read failure must preserve the committed favorite in both views.");
-  libraryPageFailure = false;
+  libraryCountFailure = false;
   await evaluate("document.querySelector('.reader-view .favorite-button').click()");
   await waitFor(window, "document.querySelector('.reader-view .favorite-button')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('.reader-view .favorite-button').disabled");
   assert(database.getEntry("success").favorite, "The next toggle must use the committed value, not the stale list snapshot.");
@@ -1297,7 +1303,7 @@ async function runChecks() {
   await waitFor(window, "document.querySelectorAll('.entry-card').length === 1");
   await evaluate("document.querySelector('[aria-label=\"在应用内阅读：Readable fixture\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && document.querySelector('.entry-card.selected')?.classList.contains('read')");
-  libraryPageFailure = true;
+  libraryCountFailure = true;
   await evaluate("document.querySelector('.reader-view .favorite-button').click()");
   await waitFor(window, "document.querySelector('.empty-state h2')?.textContent === '暂时无法载入内容' && !document.querySelector('.reader-view .favorite-button').disabled");
   assert(await evaluate("document.querySelectorAll('.entry-card').length === 0 && document.querySelector('.timeline .count')?.textContent === '0 篇内容'"), "Removing the last visible favorite must also update the displayed count when refresh fails.");
@@ -1307,7 +1313,7 @@ async function runChecks() {
     assert(await evaluate("(() => { const timeline = document.querySelector('.timeline'); const count = timeline.querySelector('.count').getBoundingClientRect(); const retry = timeline.querySelector('.empty-state button').getBoundingClientRect(); const bounds = timeline.getBoundingClientRect(); return timeline.scrollWidth <= timeline.clientWidth + 1 && count.right <= bounds.right + 1 && retry.right <= bounds.right + 1; })()"), "The filtered count and retry action must remain inside the timeline.");
     await writeFile(path.join(tmpdir(), `reading-hub-empty-favorite-${width}.png`), (await window.capturePage()).toPNG());
   }
-  libraryPageFailure = false;
+  libraryCountFailure = false;
   await evaluate("document.querySelector('.reader-view .favorite-button').click()");
   await waitFor(window, "document.querySelectorAll('.entry-card').length === 1 && document.querySelector('.timeline .count')?.textContent === '1 篇内容' && !document.querySelector('.reader-view .favorite-button').disabled");
   assert(await evaluate("[...document.querySelectorAll('.library-filter')].find(item => item.querySelector('span')?.textContent === '收藏')?.querySelector('em')?.textContent === '1'"), "Successful reload must restore the confirmed sidebar count.");

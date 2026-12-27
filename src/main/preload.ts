@@ -58,12 +58,14 @@ const IPC_CHANNELS = {
     isFullscreen: "window:is-fullscreen",
     fullscreenChanged: "window:fullscreen-changed"
   },
-  app: { openExternal: "app:open-external" },
+  app: { openExternal: "app:open-external", ready: "app:ready" },
   zhihu: { connect: "zhihu:connect", followLogin: "zhihu:follow-login" },
   academic: { search: "academic:search", subscribe: "academic:subscribe" }
 } as const satisfies typeof SharedIpcChannels;
 
+let ready: Promise<void> | undefined;
 const readerApi: ReaderApi = {
+  whenLibraryReady: () => ready ??= ipcRenderer.invoke(IPC_CHANNELS.app.ready),
   getArticleRewrite: (id,metadataOnly) => ipcRenderer.invoke(IPC_CHANNELS.rewrite.get, id,metadataOnly),
   generateArticleRewrite: (id) => ipcRenderer.invoke(IPC_CHANNELS.rewrite.generate, id),
   cancelArticleRewrite: (id) => ipcRenderer.invoke(IPC_CHANNELS.rewrite.cancel, id),

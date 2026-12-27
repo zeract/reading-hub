@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { statSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -111,6 +112,89 @@ export type DataLocationResolverOptions = {
   libraryFileName?: string;
   now?: () => number;
 };
+
+/** An in-memory handoff only. Include a non-empty WAL because a committed
+ * change need not have reached the main file. A reader may create empty
+ * sidecars, which are not a change to the contents. */
+export type LibrarySnapshot = { databasePath: string; files: Array<{ path: string; stamp: string }> };
+
+function fileStamp(path: string): string {
+  try {
+    const file = statSync(path, { bigint: true });
+    if (!file.isFile()) throw new Error("资料库路径不是文件。");
+    if (path.endsWith("-wal") && !file.size) return "";
+    return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join("/");
+  } catch (error) {
+    if (isMissing(error)) return "";
+    throw error;
+  }
+}
+
+export function checkLibrarySnapshot(snapshot: LibrarySnapshot): void {
+  if (snapshot.files.some(file => fileStamp(file.path) !== file.stamp)) {
+    throw new Error("校验期间资料库已变化。");
+  }
+}
+
+/** Only a current, unambiguous, ready-to-read schema can bypass blocking
+ * preparation. This worker keeps its reader open until both checks finish.
+ * Never re-run discovery, repair or migration after exposing a preview. */
+export async function openStartupPreview(options: DataLocationResolverOptions) {
+  const name = options.libraryFileName ?? LIBRARY_FILE_NAME;
+  const root = resolve(options.canonicalDirectory);
+  const databasePath = join(root, name);
+  const paths = [...new Set([root, ...options.legacyDirectories.map(dir => resolve(dir))])].map(dir => join(dir, name));
+  let db: Database.Database | undefined;
+  const files = paths.flatMap(path => [path, path + "-wal"]).map(path => ({ path, stamp: fileStamp(path) }));
+  const snapshot = { databasePath, files };
+  if (!files[0].stamp) return;
+  try {
+    db = new Database(databasePath, { readonly: true, fileMustExist: true });
+    const version = db.pragma("data_version", { simple: true });
+    const schema = readSchemaVersion(db);
+    if (!schema.valid || schema.version !== CURRENT_SCHEMA_VERSION || db.pragma("journal_mode", { simple: true }) !== "wal") return;
+    const tables = ["sources", "entries", "subscriptions", "entry_origins", "dismissed_contents",
+      "facets", "entry_origin_facets", "subscription_scopes", "subscription_scope_facets",
+      "library_state", "article_acquisitions", "article_documents", "article_media", "article_rewrites",
+      "source_collection_state", "data_location_migrations"];
+    if (!tables.every(table => hasTable(db!, table)) || !db.prepare("SELECT revision, last_visit_at FROM library_state WHERE id=1").get()) return;
+    // Legacy unsubscribe cleanup must precede exposing its articles.
+    if (db.prepare("SELECT 1 FROM subscriptions WHERE subscribed=0 LIMIT 1").get()) return;
+    const index = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name=? AND tbl_name=?");
+    if (!index.get("article_media_pending", "article_media") || !index.get("article_acquisitions_pending", "article_acquisitions")
+      || !index.get("article_documents_quality", "article_documents")) return;
+    // An empty legacy installation is common. Validate it fully before
+    // preview. Non-empty candidates require the normal takeover protocol.
+    for (const path of paths.slice(1)) {
+      if (!fileStamp(path)) continue;
+      // Avoid a second full scan of a large, populated legacy candidate.
+      const legacy = new Database(path, { readonly: true, fileMustExist: true });
+      try {
+        if (hasTable(legacy, "entries") && legacy.prepare("SELECT 1 FROM entries LIMIT 1").get()) return;
+      } finally { legacy.close(); }
+      const old = await inspectLibrary(path);
+      if (!isValidLibrary(old) || isNonEmpty(old.counts)) return;
+    }
+    checkLibrarySnapshot(snapshot);
+    const reader = db;
+    db = undefined;
+    return {
+      snapshot,
+      close: () => reader.close(),
+      verify: () => {
+        const issue = reader.transaction(() => integrityIssue(reader))();
+        if (issue || reader.pragma("data_version", { simple: true }) !== version) throw new Error(issue ?? "资料库已变化。");
+        checkLibrarySnapshot(snapshot);
+      }
+    };
+  } finally {
+    if (db) {
+      db.close();
+      // A file disappearing during preflight is not a fresh installation.
+      checkLibrarySnapshot(snapshot);
+    }
+  }
+}
 
 /**
  * Resolves the durable app library before any services, Chromium partitions or
@@ -313,6 +397,12 @@ function isLibraryCounts(value: unknown): value is LibraryCounts {
     .every((key) => typeof (value as Record<string, unknown>)[key] === "number"));
 }
 
+function integrityIssue(database: Database.Database): string | undefined {
+  const rows = database.pragma("integrity_check") as Array<{ integrity_check?: string }>;
+  if (rows.length !== 1 || rows[0].integrity_check !== "ok") return "SQLite 完整性检查失败。";
+  if (database.prepare("PRAGMA foreign_key_check").get()) return "资料库存在外键一致性错误。";
+}
+
 /** Opens a database read-only, without creating it or applying a migration. */
 export async function inspectLibrary(filePath: string): Promise<LibraryInspection> {
   try {
@@ -325,13 +415,8 @@ export async function inspectLibrary(filePath: string): Promise<LibraryInspectio
   let database: Database.Database | undefined;
   try {
     database = new Database(filePath, { readonly: true, fileMustExist: true });
-    const integrity = database.pragma("integrity_check") as Array<{ integrity_check?: string }>;
-    if (!integrity.every((row) => row.integrity_check === "ok")) {
-      return { path: filePath, state: "invalid", issue: "SQLite 完整性检查失败。" };
-    }
-    if ((database.pragma("foreign_key_check") as unknown[]).length) {
-      return { path: filePath, state: "invalid", issue: "资料库存在外键一致性错误。" };
-    }
+    const issue = integrityIssue(database);
+    if (issue) return { path: filePath, state: "invalid", issue };
     if (!hasTable(database, "sources") || !hasTable(database, "entries")) {
       return { path: filePath, state: "invalid", issue: "该文件不是 Reading Hub 资料库。" };
     }

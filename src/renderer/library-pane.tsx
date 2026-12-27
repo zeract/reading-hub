@@ -1,3 +1,4 @@
+import { MetadataImage } from "./startup-media";
 import type { EntryMutationPending } from "./use-entry-mutations";
 import { TimelineEmptyState } from "./timeline-empty-state";
 import { useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
@@ -175,7 +176,7 @@ export function EntryCard({ entry, source, selected, onRead, isEntryUpdating, on
         {facets.length > 0 && <p className="entry-facets" aria-label="文章分类">{facets.map((facet) => <span key={`${facet.scheme}\u0000${facet.key}`}>{facet.label}</span>)}</p>}
         <p className="entry-source"><span className="entry-attribution" title={attribution}>{attribution}</span>{" "}<span className="entry-date">{date}</span></p>
       </div>
-      {entry.imageUrl && <img src={entry.imageUrl} alt="" loading="lazy" />}
+      {entry.imageUrl && <MetadataImage src={entry.imageUrl} loading="lazy" />}
     </button>
     <div className="entry-actions">
       <button type="button" className="action-button entry-action-secondary" onClick={() => onOpen(entry)}>应用内阅读</button>

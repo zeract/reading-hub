@@ -1,10 +1,10 @@
 import Sqlite from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReadingDatabase } from "../src/main/database";
-import { resolveDataLocation } from "../src/main/data-location-migration";
+import { openStartupPreview, resolveDataLocation } from "../src/main/data-location-migration";
 import { CURRENT_SCHEMA_VERSION } from "../src/main/persistence/schema";
 
 const NOW = 1_735_000_000_000;
@@ -459,6 +459,76 @@ describe("startup data-location migration", () => {
     expect(result.kind).toBe("blocked");
     expect(existsSync(databasePath(canonicalDirectory))).toBe(false);
     expect(readFileSync(legacyPath)).toEqual(before);
+  });
+});
+
+describe("early read-only startup", () => {
+  it.each([
+    "DELETE FROM schema_migrations WHERE version=(SELECT MAX(version) FROM schema_migrations)",
+    "DELETE FROM schema_migrations WHERE version=5",
+    "INSERT INTO schema_migrations VALUES(1000,'future',0)",
+    "DROP INDEX article_documents_quality",
+    "DROP INDEX article_media_pending",
+    "DROP INDEX article_acquisitions_pending",
+    "UPDATE subscriptions SET subscribed=0",
+    "PRAGMA journal_mode=DELETE"
+  ])("requires normal blocking preparation for %s", async statement => {
+    createLibrary(directory, "current");
+    const db = new Sqlite(databasePath(directory));
+    try { db.exec(statement); } finally { db.close(); }
+    const before = readFileSync(databasePath(directory));
+    expect(await openStartupPreview({ canonicalDirectory: directory, legacyDirectories: [] })).toBeUndefined();
+    expect(readFileSync(databasePath(directory)).equals(before)).toBe(true);
+  });
+
+  it("allows a validated empty legacy database but excludes all competing user state", async () => {
+    const legacy = join(directory, "legacy");
+    const options = { canonicalDirectory: directory, legacyDirectories: [legacy] };
+    expect(await openStartupPreview(options)).toBeUndefined();
+    expect(existsSync(databasePath(directory))).toBe(false);
+    createLibrary(directory, "current");
+    mkdirSync(legacy);
+    new ReadingDatabase(databasePath(legacy)).close();
+    const preview = await openStartupPreview(options);
+    expect(preview).toBeDefined();
+    try { preview!.verify(); } finally { preview!.close(); }
+    createFolloweeOnlyLibrary(legacy, "followee");
+    expect(await openStartupPreview(options)).toBeUndefined();
+    expect((await resolveDataLocation(options)).kind).toBe("ambiguous");
+  });
+
+  it.each(["renamed", "replaced", "wal", "legacy"])("rejects a %s change during validation without rediscovering a database", async change => {
+    createLibrary(directory, "current");
+    const legacy = join(directory, "legacy");
+    const path = databasePath(directory);
+    const preview = await openStartupPreview({ canonicalDirectory: directory, legacyDirectories: [legacy] });
+    expect(preview).toBeDefined();
+    let writer: Sqlite.Database | undefined;
+    try {
+      if (change === "legacy") createLibrary(legacy, "new");
+      else if (change === "wal") {
+        writer = new Sqlite(path);
+        writer.exec("UPDATE entries SET is_favorite=1");
+      } else {
+        renameSync(path, path + ".original");
+        if (change === "replaced") writeFileSync(path, readFileSync(path + ".original"));
+      }
+      expect(() => preview!.verify()).toThrow();
+      if (change === "renamed") expect(existsSync(path)).toBe(false);
+    } finally { preview!.close(); writer?.close(); }
+  });
+
+  it("keeps the full integrity scan even when the header and tables are readable", async () => {
+    createLibrary(directory, "current");
+    // Damage only the temporary database's freelist count. The header is
+    // still readable but the full traversal detects the inconsistent count.
+    const bytes = readFileSync(databasePath(directory));
+    bytes.writeUInt32BE(bytes.readUInt32BE(36) + 1, 36);
+    writeFileSync(databasePath(directory), bytes);
+    const preview = await openStartupPreview({ canonicalDirectory: directory, legacyDirectories: [] });
+    expect(preview).toBeDefined();
+    try { expect(() => preview!.verify()).toThrow("完整性检查失败"); }
+    finally { preview!.close(); }
   });
 });
 

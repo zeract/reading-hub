@@ -20,10 +20,14 @@ import { SourceService } from "./source-service";
 import { SyncManager } from "./sync-manager";
 import { ZhihuConnector } from "./zhihu";
 import { ZhihuFollowConnector } from "./zhihu-follow";
-import { StorageWorkerClient } from "./storage-worker-client";
+import { checkLibrarySnapshot } from "./data-location-migration";
+import { StorageWorkerClient, type PreviewStartup } from "./storage-worker-client";
 
 /** Main-process dependencies assembled once at application startup. */
 export interface ApplicationServices {
+  /** Local queries can run while this settles. No other IPC is admitted. */
+  ready?: Promise<void>;
+  startupReader?: Pick<StorageWorkerClient, "query">;
   database: ReadingDatabase;
   http: PublicHttpClient;
   secrets: SecretStore;
@@ -35,6 +39,7 @@ export interface ApplicationServices {
   rewrites: RewriteService;
   articles: ArticleLibrary;
   inAppArticleViewer: InAppArticleViewer;
+  stopping(): boolean;
   beginShutdown(): void;
   close(): Promise<void>;
 }
@@ -44,23 +49,30 @@ export interface ApplicationServices {
  * Service constructors stay dependency-injected, which makes connector and
  * sync behaviour independently testable without a BrowserWindow.
  */
-export async function createApplicationServices(databasePath: string): Promise<ApplicationServices> {
+export async function createApplicationServices(databasePath: string, preview?: PreviewStartup): Promise<ApplicationServices> {
   await configureChromiumNetwork();
-  const database = new ReadingDatabase(databasePath);
+  if (preview) checkLibrarySnapshot(preview.snapshot);
+  const database = new ReadingDatabase(databasePath, preview ? "readonly" : "initialize");
   let services: ApplicationServices | undefined;
   try {
-    services = assembleApplicationServices(database, databasePath);
-    const resumed = await database.write("resumeLegacyAutoPausedSources");
-    if(resumed)console.info(`Reading Hub 已恢复 ${resumed} 个因旧版临时失败而停滞的自动来源。`);
-    await database.write("rescheduleLegacyRobotsFailure",new RobotsUnreachableError().message);
-    const report=await database.write("runStartupMaintenance");
-    if(report.failures.length)console.warn(`Reading Hub 未完成 ${report.failures.length} 项本地历史内容维护；将在下次启动时重试。`);
-    await database.write("beginLibrarySession");
-    await services.sources.removeUnsubscribedSources();
-    if (!process.env.READING_HUB_READER_AUDIT) {
-      await removeRetiredPlatformAccounts(database, services.secrets);
-      await services.rewrites.start();
-      await services.articles.start();
+    if (preview) checkLibrarySnapshot(preview.snapshot);
+    const storage = databasePath === ":memory:" ? undefined : new StorageWorkerClient(databasePath, undefined, preview?.snapshot);
+    services = assembleApplicationServices(database, storage);
+    if (preview) {
+      const assembled = services;
+      // Warm the local document reader while the window loads. Neither the
+      // window nor a cached read should wait behind the integrity scan.
+      const ready = Promise.all([preview.verified, storage!.openPreview()]).then(async () => {
+        await storage!.enableWrites();
+        // A quit during validation only drains already accepted reading marks.
+        // It must not start maintenance, sync or background downloads.
+        if (!assembled.stopping()) await initializeServices(assembled);
+      });
+      services.startupReader = storage;
+      services.ready = ready;
+      void ready.catch(() => undefined);
+    } else {
+      await initializeServices(services);
     }
     return services;
   } catch (error) {
@@ -76,10 +88,25 @@ export async function createApplicationServices(databasePath: string): Promise<A
   }
 }
 
+async function initializeServices(services: ApplicationServices): Promise<void> {
+  const { database } = services;
+  const resumed = await database.write("resumeLegacyAutoPausedSources");
+  if(resumed)console.info(`Reading Hub 已恢复 ${resumed} 个因旧版临时失败而停滞的自动来源。`);
+  await database.write("rescheduleLegacyRobotsFailure",new RobotsUnreachableError().message);
+  const report=await database.write("runStartupMaintenance");
+  if(report.failures.length)console.warn(`Reading Hub 未完成 ${report.failures.length} 项本地历史内容维护；将在下次启动时重试。`);
+  await database.write("beginLibrarySession");
+  await services.sources.removeUnsubscribedSources();
+  if (!services.stopping() && !process.env.READING_HUB_READER_AUDIT) {
+    await removeRetiredPlatformAccounts(database, services.secrets);
+    await services.rewrites.start();
+    if (!services.stopping()) await services.articles.start();
+  }
+}
+
 /** Assembly is synchronous and does not start timers, children or windows.
  * Only a fully assembled service graph takes ownership of the database. */
-function assembleApplicationServices(database: ReadingDatabase, databasePath: string): ApplicationServices {
-  const storage = databasePath === ":memory:" ? undefined : new StorageWorkerClient(databasePath);
+function assembleApplicationServices(database: ReadingDatabase, storage?: StorageWorkerClient): ApplicationServices {
   if(storage)database.setWriter(storage);
   const robots = new RobotsPolicy();
   const http = new PublicHttpClient(robots);
@@ -152,7 +179,7 @@ function assembleApplicationServices(database: ReadingDatabase, databasePath: st
   };
   // Failed service assembly is not a library visit. Advance this boundary
   // only after assembly succeeds, so the next launch still sees new arrivals.
-  return {
+  const assembled: ApplicationServices = {
     database,
     http,
     secrets,
@@ -164,10 +191,12 @@ function assembleApplicationServices(database: ReadingDatabase, databasePath: st
     rewrites,
     articles,
     inAppArticleViewer,
+    stopping: () => shuttingDown,
     beginShutdown,
     close: () => {
       beginShutdown();
       closePromise ??= (async () => {
+        await assembled.ready?.catch(() => undefined);
         const outcomes = await Promise.allSettled([
           startClose(() => sync.close()), assistantClose!, rewriteClose!,
           startClose(() => articles.close()), startClose(() => inAppArticleViewer.close())
@@ -185,6 +214,7 @@ function assembleApplicationServices(database: ReadingDatabase, databasePath: st
       return closePromise;
     }
   };
+  return assembled;
 }
 
 /** Schema migration detaches retired sources first. Keep a failed cleanup's

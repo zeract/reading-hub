@@ -10,15 +10,16 @@ import { installDevelopmentSupervisorGuard } from "./dev-supervisor";
 import { MainWindowLifecycle } from "./main-window-lifecycle";
 import { createShutdownHandler } from "./shutdown";
 import { publicRenderWorkers } from "./render-worker-pool";
-import { LIBRARY_FILE_NAME, type DataLocationResolution } from "./data-location-migration";
-import { prepareStartupLibrary } from "./storage-worker-client";
+import { LIBRARY_FILE_NAME } from "./data-location-migration";
+import { prepareStartupLibrary, type PreviewStartup } from "./storage-worker-client";
 
 let tray: Tray | undefined;
 let services: ApplicationServices | undefined;
 let servicesStartup: Promise<ApplicationServices> | undefined;
-let libraryStartup: Promise<DataLocationResolution> | undefined;
+let libraryStartup: ReturnType<typeof prepareStartupLibrary> | undefined;
 let drainIpc: (() => Promise<void>) | undefined;
 let quitting = false;
+let startupFailed = false;
 
 const APPLICATION_NAME = "Reading Hub";
 const USER_DATA_DIRECTORY = "reading-hub";
@@ -85,13 +86,14 @@ function quitApplication(): void {
 async function closeApplicationServices(): Promise<void> {
   // Validation/backup/index creation owns a worker before services exist.
   // Drain it too, so quitting cannot interrupt an accepted migration write.
-  await libraryStartup?.catch(() => undefined);
-  const activeServices = services ?? await servicesStartup;
+  const location = await libraryStartup?.catch(() => undefined);
+  const activeServices = services ?? await servicesStartup?.catch(() => undefined);
   activeServices?.beginShutdown();
   try {
     try { await drainIpc?.(); }
     finally { await activeServices?.close(); }
   } finally {
+    if (location?.kind === "preview") await location.verified.catch(() => undefined);
     try { await publicRenderWorkers.close(); }
     finally { services = undefined; }
   }
@@ -112,7 +114,7 @@ const handleQuit = createShutdownHandler(closeApplicationServices, () => {
   // Services and durable writes have settled. Reader/login pages must not
   // veto the user's explicit application quit with remote beforeunload code.
   for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.destroy();
-  setImmediate(() => app.quit());
+  setImmediate(() => startupFailed ? app.exit(1) : app.quit());
 }, () => {
   console.error("Reading Hub 未能正常释放本地服务。");
   app.exit(1);
@@ -219,8 +221,7 @@ function createTray(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  // Only module loading can overlap the storage worker. Even if an import
-  // fails, drain validation and any accepted upgrade before startup can exit.
+  // No window can select a library before directory ownership is resolved.
   const [location, serviceModule, ipcModule] = await Promise.allSettled([
     resolveStartupDatabasePath(),
     import("./app-services"),
@@ -229,7 +230,7 @@ async function bootstrap(): Promise<void> {
   if (location.status === "rejected") throw location.reason;
   if (serviceModule.status === "rejected") throw serviceModule.reason;
   if (ipcModule.status === "rejected") throw ipcModule.reason;
-  const databasePath = location.value;
+  const { databasePath, preview } = location.value;
   const { createApplicationServices } = serviceModule.value;
   const { registerIpcHandlers } = ipcModule.value;
   // Establish a non-activating native window before any disk/network work.
@@ -241,18 +242,27 @@ async function bootstrap(): Promise<void> {
 
   const icon = applicationIcon();
   if (process.platform === "darwin" && !icon.isEmpty()) app.dock?.setIcon(icon);
-  servicesStartup = createApplicationServices(databasePath);
-  services = await servicesStartup;
+  servicesStartup = preview ? createApplicationServices(databasePath, preview) : createApplicationServices(databasePath);
+  try { services = await servicesStartup; }
+  catch (error) {
+    if (preview) throw new DataLocationStartupError("无法安全打开本地资料库，已停止启动。请保留原目录并检查文件和权限。");
+    throw error;
+  }
   if (quitting) return;
   drainIpc = registerIpcHandlers(services);
   mainRendererReady = true;
   loadMainRenderer(startupWindow);
   createTray();
+  try { await services.ready; }
+  catch {
+    throw new DataLocationStartupError("本地资料库检查或初始化失败，已停止后续操作。请保留资料目录，检查磁盘空间、文件权限和备份后重试。");
+  }
+  if (quitting) return;
   services.sync.start();
 }
 
-async function resolveStartupDatabasePath(): Promise<string> {
-  let resolution: DataLocationResolution;
+async function resolveStartupDatabasePath(): Promise<{ databasePath: string; preview?: PreviewStartup }> {
+  let resolution: Awaited<ReturnType<typeof prepareStartupLibrary>>;
   try {
     libraryStartup = prepareStartupLibrary({
       canonicalDirectory: persistentUserDataPath,
@@ -271,7 +281,7 @@ async function resolveStartupDatabasePath(): Promise<string> {
   } else if (resolution.kind === "canonical" && resolution.migrationBackupPath) {
     console.info("Reading Hub 已在升级数据库结构前创建本地备份。");
   }
-  return resolution.databasePath;
+  return { databasePath: resolution.databasePath, preview: resolution.kind === "preview" ? resolution : undefined };
 }
 
 async function runReaderAudit(): Promise<void> {
@@ -351,6 +361,7 @@ if (!ownsReaderInstance) {
   if (!readerAuditMode) app.on("second-instance", showWindow);
   const startup = readerAuditMode ? runReaderAudit : bootstrap;
   app.whenReady().then(startup).catch(async (error: unknown) => {
+    if (quitting) return;
     const message = error instanceof Error ? error.message : "未知启动错误";
     console.error("Reading Hub startup failed:", message);
     if (readerAuditMode && process.env.READING_HUB_AUDIT_REPORT) {
@@ -361,6 +372,13 @@ if (!ownsReaderInstance) {
     }
     const support = error instanceof DataLocationStartupError ? "" : "\n\n请运行 npm run rebuild:electron 后重试。";
     dialog.showErrorBox("Reading Hub 无法启动", `${message}${support}`);
+    if (!readerAuditMode) {
+      // A visible read-only window may already own IPC and storage work.
+      // Use the normal quit path so it cannot outlive a failed check.
+      startupFailed = true;
+      quitApplication();
+      return;
+    }
     app.exit(1);
   }).finally(() => {
     if (readerAuditMode) app.quit();

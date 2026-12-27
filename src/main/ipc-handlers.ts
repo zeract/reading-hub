@@ -29,6 +29,18 @@ import { RobotsDisallowedError, RobotsUnreachableError } from "./robots";
 
 type LibraryObserver = { id: number; sender: Electron.WebContents; onDestroyed(): void };
 
+// New channels wait by default. Mixed local/remote requests establish their
+// cancellation scope first, then wait inside that scope on a cache miss.
+const localDuringStartup = new Set<string>([
+  IPC_CHANNELS.app.ready, IPC_CHANNELS.window.isFullscreen, IPC_CHANNELS.source.list, IPC_CHANNELS.entry.listPage,
+  IPC_CHANNELS.entry.counts, IPC_CHANNELS.entry.revision, IPC_CHANNELS.rewrite.get,
+  IPC_CHANNELS.entry.readContent, IPC_CHANNELS.entry.readLanguageVariant, IPC_CHANNELS.entry.cancelRead,
+  IPC_CHANNELS.entry.markRead, IPC_CHANNELS.entry.markFavorite, IPC_CHANNELS.entry.originalPage,
+  IPC_CHANNELS.entry.loadImage, IPC_CHANNELS.entry.cancelImage,
+  IPC_CHANNELS.entry.loadVideo, IPC_CHANNELS.entry.cancelVideo,
+  IPC_CHANNELS.ai.askStream, IPC_CHANNELS.ai.cancelStream
+]);
+
 /**
  * The renderer receives only this small, validated IPC surface. Services stay
  * unaware of Electron events, windows, dialogs, and untrusted IPC payloads.
@@ -80,12 +92,18 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
   });
   const pending = new Set<Promise<unknown>>();
   let closing = false;
+  let startup = services.ready;
+  void startup?.then(() => { startup = undefined; }, () => { /* fail closed through shutdown */ });
 
   function handle(channel: string, listener: Parameters<typeof ipcMain.handle>[1]): void {
     ipcMain.removeHandler(channel);
     ipcMain.handle(channel, (event, ...args) => {
       if (closing) throw new Error("应用正在退出，请稍后重新打开。");
-      const request = Promise.resolve(listener(event, ...args));
+      if (startup && pending.size >= 256 && !localDuringStartup.has(channel)) throw new Error("本地资料库正在检查，请稍后重试。");
+      const request = startup && !localDuringStartup.has(channel) ? startup.then(() => {
+        if (closing || event.sender.isDestroyed()) throw new WindowRequestCancelledError();
+        return listener(event, ...args);
+      }) : Promise.resolve(listener(event, ...args));
       pending.add(request);
       return request.finally(() => { pending.delete(request); database?.publishChanges?.(); });
     });
@@ -146,12 +164,18 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     });
   });
 
-  handle(IPC_CHANNELS.entry.listPage, (_event, query: unknown) => database.listEntryPage(parseEntryPageQuery(query)));
-  handle(IPC_CHANNELS.entry.counts, () => database.getLibraryCounts());
+  // The initial counts scan and origin joins now run against cold pages
+  // concurrently with verification. Keep them off the Electron event loop.
+  handle(IPC_CHANNELS.entry.listPage, (_event, raw: unknown) => {
+    const query = parseEntryPageQuery(raw);
+    return startup && services.startupReader ? services.startupReader.query("listEntryPage", query) : database.listEntryPage(query);
+  });
+  handle(IPC_CHANNELS.entry.counts, () =>
+    startup && services.startupReader ? services.startupReader.query("getLibraryCounts") : database.getLibraryCounts());
   handle(IPC_CHANNELS.entry.originalPage, (event, action: unknown, rawId: unknown, request: unknown, bounds: unknown) => {
     const entryId = requireEntityId(rawId);
     const id = requireText(request, "原网页请求标识无效。", 160);
-    if (action === "open") return originals.open(event.sender, id, findEntry(database, entryId), originalBounds(bounds));
+    if (action === "open") return originals.open(event.sender, id, findEntry(database, entryId), originalBounds(bounds), startup);
     return originals.action(event.sender, id, entryId, action, bounds);
   });
   handle(IPC_CHANNELS.entry.readContent, (event, entryId: unknown, rawRequestId: unknown, rawRefresh?: unknown) => {
@@ -159,7 +183,13 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     const requestId = requireText(rawRequestId, "正文请求标识无效。", 160);
     if (rawRefresh === "recover-excerpt" || rawRefresh === "open-excerpt") {
       return readerRequestResult(foregroundRequests.run(event.sender, async signal => {
-        const article = await articles.recoverExcerpt(entry, signal, rawRefresh);
+        let target = entry;
+        if (startup) {
+          await awaitWithAbort(startup, signal);
+          throwIfAborted(signal);
+          target = database.requireCurrentEntry(entry);
+        }
+        const article = await articles.recoverExcerpt(target, signal, rawRefresh);
         if (article === "open") return { kind: "open-original" as const };
         if (article === "manual") return { kind: "unchanged" as const, canBrowseOriginal: true };
         return article ? { kind: "article" as const, article: readerPresentation(article) } : { kind: "unchanged" as const };
@@ -168,7 +198,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     const refresh = rawRefresh === undefined ? false : requireBoolean(rawRefresh, "重新读取参数无效。");
     return readerRequestResult(foregroundRequests.run(event.sender, async (signal) => {
       try {
-        const article = readerPresentation(await articles.read(entry, database.getSource(entry.sourceId), { signal, refresh }));
+        const article = readerPresentation(await articles.read(entry, database.getSource(entry.sourceId), { signal, refresh, ...(startup && { startup }) }));
         if (article.contentMode === "feed_excerpt" || article.contentMode === "feed_summary") {
           article.canBrowseOriginal = Boolean(await articles.inlineOriginalVersion(entry));
         }
@@ -188,7 +218,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     return readerRequestResult(foregroundRequests.run(event.sender, async (signal) => ({
       kind: "article" as const,
       article: readerPresentation(await articles.readLanguageVariant(
-        entry, database.getSource(entry.sourceId), url, { signal, ...(rawInlineLanguage === undefined ? {} : { inlineLanguage: requireText(rawInlineLanguage, "语言版本标识无效。", 32) }) }
+        entry, database.getSource(entry.sourceId), url, { signal, ...(startup && { startup }), ...(rawInlineLanguage === undefined ? {} : { inlineLanguage: requireText(rawInlineLanguage, "语言版本标识无效。", 32) }) }
       ))
     }), `read:${requestId}`));
   });
@@ -201,10 +231,17 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     return foregroundRequests.run(event.sender, (signal) => inAppArticleViewer.open(entry.url, entry.title, signal));
   });
   handle(IPC_CHANNELS.entry.loadVideo, (event, entryId: unknown, rawUrl: unknown, rawRequestId: unknown) => {
-    findEntry(database, requireEntityId(entryId));
+    const entry = findEntry(database, requireEntityId(entryId));
     const url = requireText(rawUrl, "视频地址无效。", 4_000);
     const requestId = requireText(rawRequestId, "视频请求标识无效。", 160);
-    return foregroundRequests.run(event.sender, signal => http.getVideo(url, { signal }), `video:${requestId}`);
+    return foregroundRequests.run(event.sender, async signal => {
+      if (startup) {
+        await awaitWithAbort(startup, signal);
+        throwIfAborted(signal);
+        database.requireCurrentEntry(entry);
+      }
+      return http.getVideo(url, { signal });
+    }, `video:${requestId}`);
   });
   handle(IPC_CHANNELS.entry.cancelVideo, (event, rawRequestId: unknown) => {
     foregroundRequests.cancel(event.sender, `video:${requireText(rawRequestId, "视频请求标识无效。", 160)}`);
@@ -214,7 +251,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     const url = requireText(imageUrl, "图片地址无效。", 4_000);
     const requestId = requireText(rawRequestId, "图片请求标识无效。", 160);
     return foregroundRequests.run(event.sender, async (signal) => {
-      try {return await articles.loadImageBytes(entry, url, {signal});}
+      try {return await articles.loadImageBytes(entry, url, { signal, ...(startup && { startup }) });}
       catch(error){throwIfAborted(signal);throw readerImageDiagnostic(error);}
     }, `image:${requestId}`);
   });
@@ -222,10 +259,28 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     const requestId = requireText(rawRequestId, "图片请求标识无效。", 160);
     foregroundRequests.cancel(event.sender, `image:${requestId}`);
   });
+  // Do not release an entire startup backlog into the worker's bounded
+  // mailbox at once. Keep already accepted marks ordered through quit.
+  let markTail: Promise<void> | undefined;
+  let queuedMarks = 0;
+  function mark(method: "markRead" | "markFavorite", id: string, value: boolean) {
+    if (!startup && !markTail) return database.write(method, id, value);
+    if (queuedMarks >= 256) throw new Error("本地标记任务繁忙，请稍后重试。");
+    const { sourceId, createdAt, url } = findEntry(database, id);
+    queuedMarks++;
+    const result = Promise.all([startup, markTail]).then(() =>
+      database.write(method, id, value, { sourceId, createdAt, url }));
+    const finish = () => {
+      queuedMarks--;
+      if (!queuedMarks) markTail = undefined;
+    };
+    markTail = result.then(finish, finish);
+    return result;
+  }
   handle(IPC_CHANNELS.entry.markRead, (_event, id: unknown, read: unknown) =>
-    database.write("markRead",requireEntityId(id), requireBoolean(read)));
+    mark("markRead", requireEntityId(id), requireBoolean(read)));
   handle(IPC_CHANNELS.entry.markFavorite, (_event, id: unknown, favorite: unknown) =>
-    database.write("markFavorite",requireEntityId(id), requireBoolean(favorite)));
+    mark("markFavorite", requireEntityId(id), requireBoolean(favorite)));
   handle(IPC_CHANNELS.entry.dismiss, (_event, id: unknown) => database.write("dismissEntry",requireEntityId(id)));
 
   handle(IPC_CHANNELS.rewrite.get, (_event, id: unknown, metadataOnly:unknown) => database.writeRewrite("get",requireEntityId(id),metadataOnly===undefined?false:requireBoolean(metadataOnly)));
@@ -251,6 +306,10 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     const stream = foregroundRequests.run(event.sender, async (signal) => {
       const combined = combineAbortSignals(signal, controller.signal);
       try {
+        if (startup) {
+          await awaitWithAbort(startup, combined.signal);
+          throwIfAborted(combined.signal);
+        }
         await startAiStream(event.sender, learningAssistant, request, combined.signal!);
       } finally {
         combined.dispose();
@@ -275,6 +334,7 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
   });
 
   handle(IPC_CHANNELS.window.isFullscreen, (event) => BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false);
+  handle(IPC_CHANNELS.app.ready, () => services.ready);
   handle(IPC_CHANNELS.app.openExternal, (_event, rawUrl: unknown) =>
     shell.openExternal(assertPublicUrl(requireText(rawUrl, "外部链接无效。", 2_000)).toString()));
   handle(IPC_CHANNELS.zhihu.connect, async (_event, rawSecret: unknown) => {

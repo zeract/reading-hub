@@ -18,6 +18,7 @@ import type { ReaderDiagnostic } from "./reader-diagnostics";
 import type {ReaderImageResource} from '../shared/reader-image';
 
 type DrainQueue = { active?: Promise<void>; requested: boolean };
+type LocalReadOptions = ReaderReadOptions & { startup?: Promise<void> };
 type ArticleStorage = Pick<StorageWorkerClient, "call" | "close">;
 function inlineStorage(store: ArticleStore): ArticleStorage {
   return { call: async <K extends keyof ArticleStore>(method: K, ...args: Parameters<ArticleStore[K]>): Promise<ReturnType<ArticleStore[K]>> => Reflect.apply(store[method], store, args), close: async () => undefined };
@@ -81,13 +82,25 @@ export class ArticleLibrary {
       .catch(error => { if (!this.controller.signal.aborted) throw error; });
   }
 
-  read(entry: Entry, source?: Source, options?: ReaderReadOptions): Promise<ReaderArticle> {
+  private async afterStartup(entry: Entry, ready: Promise<void>, signal: AbortSignal): Promise<Entry> {
+    await awaitWithAbort(ready, signal);
+    throwIfAborted(signal);
+    return this.db.requireCurrentEntry(entry);
+  }
+
+  read(entry: Entry, source?: Source, options?: LocalReadOptions): Promise<ReaderArticle> {
     return this.work(options?.signal, async signal => {
       const saved = !options?.refresh ? await this.storage.call("read", entry.id) : undefined;
       throwIfAborted(signal);
       if (saved) {
-        if (source?.pollingEnabled && source.subscribed !== false && source.status !== "paused") await this.storage.call("enqueue", entry.id);
-        this.wake();
+        if (options?.startup) {
+          // A saved original has no acquisition work. Defer the usual Feed
+          // coverage repair without holding the displayed article hostage.
+          if (isFeedDocument(saved.contentMode)) this.deferFeedTask(entry, options.startup);
+        } else {
+          if (source?.pollingEnabled && source.subscribed !== false && source.status !== "paused") await this.storage.call("enqueue", entry.id);
+          this.wake();
+        }
         return this.reader.presentSavedArticle(entry, saved, signal);
       }
       // An already denied RSS card can open offline without another fetch.
@@ -96,10 +109,25 @@ export class ArticleLibrary {
         throwIfAborted(signal);
         return this.reader.restoreSavedArticle(entry, summary, signal);
       }
+      if (options?.startup) {
+        const current = await this.afterStartup(entry, options.startup, signal);
+        return this.read(current, this.db.getSource(current.sourceId), { ...options, startup: undefined, signal });
+      }
       const acquired = await this.acquire(entry, source, { ...options, signal });
       if ("error" in acquired) throw acquired.error;
       return acquired.article;
     });
+  }
+
+  private deferFeedTask(entry: Entry, ready: Promise<void>): void {
+    void this.work(undefined, async signal => {
+      const current = await this.afterStartup(entry, ready, signal);
+      const source = this.db.getSource(current.sourceId);
+      if (source?.pollingEnabled && source.subscribed !== false && source.status !== "paused") {
+        await this.storage.call("enqueue", current.id);
+        this.wake();
+      }
+    }).catch(() => { /* Cancelled or removed. Normal sync also reconciles missing tasks. */ });
   }
 
   async inlineOriginalVersion(entry: Entry) {
@@ -196,7 +224,7 @@ export class ArticleLibrary {
     });
   }
 
-  readLanguageVariant(entry: Entry, source: Source | undefined, url: string, options?: ReaderReadOptions): Promise<ReaderArticle> {
+  readLanguageVariant(entry: Entry, source: Source | undefined, url: string, options?: LocalReadOptions): Promise<ReaderArticle> {
     return this.work(options?.signal, async signal => {
       try { this.reader.assertLanguageVariant(entry.id, url, options?.inlineLanguage); }
       catch (error) {
@@ -213,6 +241,10 @@ export class ArticleLibrary {
       const saved = await this.storage.call("read", entry.id, variant);
       throwIfAborted(signal);
       if (saved) return this.reader.presentSavedArticle(entry, saved, signal);
+      if (options?.startup) {
+        const current = await this.afterStartup(entry, options.startup, signal);
+        return this.readLanguageVariant(current, this.db.getSource(current.sourceId), url, { ...options, startup: undefined, signal });
+      }
       const acquired = await this.acquire(entry, source, { ...options, signal }, undefined, { variant, url });
       if ("error" in acquired) throw acquired.error;
       return acquired.article;
@@ -239,12 +271,16 @@ export class ArticleLibrary {
     const resource=await this.loadImageBytes(entry,url,options);
     return `data:${resource.mime};base64,${Buffer.from(resource.bytes).toString('base64')}`;
   }
-  loadImageBytes(entry: Entry, url: string, options?: Pick<ReaderReadOptions, "signal">): Promise<ReaderImageResource> {
+  loadImageBytes(entry: Entry, url: string, options?: Pick<LocalReadOptions, "signal" | "startup">): Promise<ReaderImageResource> {
     return this.work(options?.signal, async signal => {
       const target = assertPublicUrl(url).toString();
       const cached = await this.storage.call("imageBytes", entry.id, target);
       throwIfAborted(signal);
       if (cached) return cached;
+      if (options?.startup) {
+        const current = await this.afterStartup(entry, options.startup, signal);
+        return this.loadImageBytes(current, target, { signal });
+      }
       // Only document-owned assets can become durable media; legacy rewrite assets share the same store.
       if (!await this.storage.call("ownsImage", entry.id, target)) {
         const rewrite = (await this.db.writeRewrite("get",entry.id))?.result;
