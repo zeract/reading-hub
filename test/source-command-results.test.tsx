@@ -28,6 +28,7 @@ beforeEach(async () => {
   } satisfies Partial<ReaderApi> });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   await act(async () => root.render(<App />));
+  await click('[aria-label="显示来源边栏"]');
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 async function click(selector: string) { await act(async () => container.querySelector<HTMLButtonElement>(selector)!.click()); }

@@ -65,7 +65,7 @@ function AppShell() {
   const [sourceDialog, setSourceDialog] = useState<SourceDialogSession>();
   const [collapsedSourceGroups, setCollapsedSourceGroups] = useState<Record<string, boolean>>({});
   const [readingEntry, setReadingEntry] = useState<Entry>();
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [readerOnly, setReaderOnly] = useState(false);
   const [appView, setAppView] = useState<AppView>("library");
   const windowFullscreen = useWindowFullscreen();
@@ -253,11 +253,15 @@ function AppShell() {
     return <SettingsView onClose={() => setAppView("library")} windowFullscreen={windowFullscreen} />;
   }
 
+  const sidebarAction = readerOnly ? "退出沉浸阅读" : sidebarCollapsed ? "显示来源边栏" : "隐藏来源边栏";
   return (
     <main className={`shell${sidebarCollapsed ? " shell--sidebar-collapsed" : ""}${readerOnly ? " shell--reader-only" : ""}${windowFullscreen ? " shell--fullscreen" : ""}`}>
       <header className="app-titlebar">
         <div className="app-titlebar-actions">
-          <button type="button" className="app-titlebar-button" onClick={() => readerOnly ? setReaderOnly(false) : setSidebarCollapsed((collapsed) => !collapsed)} aria-label={readerOnly ? "退出沉浸阅读" : sidebarCollapsed ? "显示来源边栏" : "隐藏来源边栏"} title={readerOnly ? "退出沉浸阅读" : sidebarCollapsed ? "显示来源边栏" : "隐藏来源边栏"}><AppIcon name={readerOnly ? "expand" : "sidebar"} /></button>
+          <button type="button" className="app-titlebar-button" onClick={() => readerOnly ? setReaderOnly(false) : setSidebarCollapsed((collapsed) => !collapsed)}
+            aria-label={sidebarAction} title={sidebarAction} aria-expanded={readerOnly ? undefined : !sidebarCollapsed}>
+            <AppIcon name={readerOnly ? "expand" : "sidebar"} />
+          </button>
           {!readerOnly && <button type="button" className="app-titlebar-button" onClick={refreshCurrentView} disabled={busy || Boolean(activeSource && !sourceCapabilities(activeSource).canRefresh)} aria-label={activeSource ? `刷新 ${activeSource.title}` : "重新载入收件箱"} title={activeSource ? "刷新当前来源" : "重新载入收件箱"}><AppIcon name="refresh" /></button>}
           {!readerOnly && <button type="button" className="app-titlebar-button app-titlebar-add" onClick={openAddSource} aria-label="添加来源" title="添加来源"><AppIcon name="add" /></button>}
         </div>

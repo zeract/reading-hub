@@ -31,6 +31,7 @@ beforeEach(async () => {
   } });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(<StrictMode><App /></StrictMode>));
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="显示来源边栏"]')!.click());
   vi.clearAllMocks();
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });

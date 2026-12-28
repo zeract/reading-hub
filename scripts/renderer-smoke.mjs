@@ -389,6 +389,37 @@ async function clickText(selector, text) {
   await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find((element) => element.textContent.trim() === ${JSON.stringify(text)}).click()`);
 }
 function assert(condition, message) { if (!condition) throw new Error(message); }
+async function expectLibraryLayout(mode) {
+  await waitFor(window, `(() => {
+    const sidebar = document.querySelector('.sidebar');
+    const timeline = document.querySelector('.timeline');
+    const toggle = document.querySelector('.app-titlebar-actions button');
+    if (!sidebar || !timeline || !toggle) return false;
+    const expanded = ${mode === "three"};
+    const focused = ${mode === "reader"};
+    return sidebar.checkVisibility({ visibilityProperty: true }) === expanded
+      && timeline.checkVisibility() === !focused
+      && toggle.getAttribute('aria-expanded') === (focused ? null : String(expanded))
+      && toggle.getAttribute('aria-label') === (focused ? '退出沉浸阅读' : expanded ? '隐藏来源边栏' : '显示来源边栏');
+  })()`);
+}
+
+async function verifyReaderLayouts() {
+  const reads = contentReadRequests;
+  const titlebar = "document.querySelector('.app-titlebar-actions button').click()";
+  const focus = "document.querySelector('.reader-focus-toggle').click()";
+  for (const mode of ["three", "two"]) {
+    await expectLibraryLayout(mode);
+    await evaluate(focus);
+    await expectLibraryLayout("reader");
+    await evaluate(mode === "three" ? focus : titlebar);
+    await expectLibraryLayout(mode);
+    await evaluate(titlebar);
+  }
+  await expectLibraryLayout("three");
+  assert(contentReadRequests === reads, "Changing the reading layout must not request the article again.");
+}
+
 async function verifySourceSearch() {
   await waitFor(window, "Boolean(document.querySelector('.source-filter'))");
   const edit = value => evaluate(`(() => {
@@ -510,6 +541,9 @@ async function runChecks() {
     if (fonts.length !== 1 || fonts[0].status !== "loaded" || fonts[0].weight !== "200 900") throw new Error("Bundled variable Chinese font failed to load");
   })`);
   await waitFor(window, "typeof window.reader === 'object' && typeof window.reader.listSources === 'function' && Boolean(document.querySelector('.shell'))");
+  await expectLibraryLayout("two");
+  await evaluate("document.querySelector('.app-titlebar-actions button').click()");
+  await expectLibraryLayout("three");
   await fullscreenSnapshotStarted;
   window.webContents.send("window:fullscreen-changed", true);
   await waitFor(window, "document.querySelector('.shell')?.classList.contains('shell--fullscreen')");
@@ -523,6 +557,7 @@ async function runChecks() {
   await waitFor(window, "!document.querySelector('.settings-shell')?.classList.contains('settings-shell--fullscreen')");
   await evaluate("document.querySelector('[aria-label=\"返回阅读器\"]').click()");
   await waitFor(window, "!document.querySelector('.shell')?.classList.contains('shell--fullscreen')");
+  await expectLibraryLayout("three");
   assert(await evaluate("getComputedStyle(document.querySelector('.shell')).getPropertyValue('--titlebar-leading-inset').trim() === '96px'"), "Returning from settings must retain the latest windowed titlebar inset.");
   const result = await window.webContents.executeJavaScript("window.reader.listSources().then((sources) => ({ sources, shell: Boolean(document.querySelector('.shell')) }))");
   if (!result.shell || !Array.isArray(result.sources)) throw new Error("预加载桥接未能完成最小 IPC 往返。");
@@ -617,6 +652,7 @@ async function runChecks() {
   await waitFor(window, "document.querySelector('.article-body img')?.naturalWidth === 1");
   assert(imageLoads === 1, `A native body image error must invoke the proxy exactly once (observed ${imageLoads}).`);
   await waitFor(window, "document.querySelectorAll('.reader-diagram img').length === 2");
+  await verifyReaderLayouts();
   const diagramUrl = await evaluate("document.querySelector('.reader-diagram img').src");
   const diagram = await evaluate(`(async () => {
     const [chart, sequence] = document.querySelectorAll('.reader-diagram img');

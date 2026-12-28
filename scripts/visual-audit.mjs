@@ -345,17 +345,25 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         const sidebar = document.querySelector('#source-sidebar');
         const timeline = document.querySelector('#entry-timeline');
         const reader = document.querySelector('.reader-view');
+        const measureText = () => {
+          const { fontFamily, fontSize, lineHeight } = getComputedStyle(document.querySelector('.article-body'));
+          return [fontFamily, fontSize, lineHeight].join(' ');
+        };
+        const initialText = measureText();
         const initialSidebar = sidebar?.getBoundingClientRect();
         const initialTimeline = timeline?.getBoundingClientRect();
         const initialReader = reader?.getBoundingClientRect();
         shell?.classList.add('shell--sidebar-collapsed');
         const collapsedSidebar = sidebar?.getBoundingClientRect();
         const collapsedReader = reader?.getBoundingClientRect();
+        const collapsedArticle = article?.getBoundingClientRect();
+        const collapsedText = measureText();
         shell?.classList.remove('shell--sidebar-collapsed');
         shell?.classList.add('shell--reader-only');
         const readerOnlySidebar = sidebar?.getBoundingClientRect();
         const readerOnlyTimeline = timeline?.getBoundingClientRect();
         const readerOnlyReader = reader?.getBoundingClientRect();
+        const readerOnlyText = measureText();
         shell?.classList.remove('shell--reader-only');
         return initialSidebar && initialTimeline && initialReader && collapsedSidebar && collapsedReader && readerOnlySidebar && readerOnlyTimeline && readerOnlyReader ? {
           initialSidebarWidth: initialSidebar.width,
@@ -363,6 +371,8 @@ async function auditViewport(window, viewport, mathJaxSvg) {
           initialReaderWidth: initialReader.width,
           collapsedSidebarWidth: collapsedSidebar.width,
           collapsedReaderWidth: collapsedReader.width,
+          collapsedArticleWidth: collapsedArticle?.width,
+          sameTypography: initialText === collapsedText && initialText === readerOnlyText,
           readerOnlySidebarWidth: readerOnlySidebar.width,
           readerOnlyTimelineWidth: readerOnlyTimeline.width,
           readerOnlyReaderWidth: readerOnlyReader.width
@@ -511,7 +521,9 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   const leading = compact ? 1.7 : (narrow ? 1.78 : 1.85);
   const matchesPixels = (value, expected) => Math.abs(value - expected) <= .05;
   if (!type || type.overflow || Math.abs(type.articleWidth - Math.min(732, type.availableWidth - (narrow ? 35.2 : 48))) > 1) failures.push("阅读列宽度或边距异常");
-  if (viewport.name === "default" && !matchesPixels(type?.articleWidth, 732)) failures.push("默认三栏窗口未给正文留足 732px");
+  if (viewport.name === "default" && (!matchesPixels(geometry.sidebars?.collapsedArticleWidth, 732)
+    || !matchesPixels(type?.articleWidth, 732))) failures.push("默认尺寸下双栏或三栏未给正文留足 732px");
+  if (viewport.name === "default" && !geometry.sidebars?.sameTypography) failures.push("默认尺寸下切换阅读布局改变了字体、字号或行高");
   if (!matchesPixels(type?.punctuationWidth, 2 * bodySize)) failures.push("相邻全角标点未保留两个字宽");
   if (!type || type.background !== "rgb(255, 255, 255)" || type.color !== "rgb(17, 17, 17)") failures.push("阅读器底色或正文颜色异常");
   if (!type?.tableScroll || (!narrow && !(type.shortRowWidth >= type.articleWidth - 2))) failures.push("常规表格未铺满宽栏或宽表格无法独立滚动");
