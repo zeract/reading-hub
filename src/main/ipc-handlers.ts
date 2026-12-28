@@ -164,11 +164,11 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
     });
   });
 
-  // The initial counts scan and origin joins now run against cold pages
-  // concurrently with verification. Keep them off the Electron event loop.
+  // Keep cold startup reads and the daily ranking query off the Electron
+  // event loop. The worker remains available after verification.
   handle(IPC_CHANNELS.entry.listPage, (_event, raw: unknown) => {
     const query = parseEntryPageQuery(raw);
-    return startup && services.startupReader ? services.startupReader.query("listEntryPage", query) : database.listEntryPage(query);
+    return (startup || query?.todayGroup) && services.startupReader ? services.startupReader.query("listEntryPage", query) : database.listEntryPage(query);
   });
   handle(IPC_CHANNELS.entry.counts, () =>
     startup && services.startupReader ? services.startupReader.query("getLibraryCounts") : database.getLibraryCounts());

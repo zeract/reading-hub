@@ -26,6 +26,7 @@ import { AiProviderFeedback } from "./ai-provider-feedback";
 import { ReaderPreferenceStatus, useReaderPreferences } from "./reader-preferences-context";
 import { useReaderRequest } from "./use-reader-request";
 import { useReaderImages } from "./use-reader-images";
+import { useReadingProgress } from "./use-reading-progress";
 import { normaliseSelectedArticleText, selectedTextLabel, selectionActionQuestion, selectionContext, selectionOverlay, type SelectionOverlay, type SelectionRect } from "./selection-actions";
 
 type AssistantPanelState = "closed" | "minimized" | "open";
@@ -117,13 +118,18 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   useEffect(()=>{if(!imagePreview){imagePreviewRelease.current?.();imagePreviewRelease.current=undefined;}},[imagePreview]);
   useEffect(()=>()=>imagePreviewRelease.current?.(),[]);
   const [textSelection, setTextSelection] = useState<ReaderTextSelection>();
-  const selectionAnchor = useRef<Range | undefined>(undefined);
+  const selectionAnchor = useRef<{ range: Range; scrollTop: number } | undefined>(undefined);
+  const onPositionRestored = useCallback((scrollTop: number) => {
+    if (selectionAnchor.current) selectionAnchor.current.scrollTop = scrollTop;
+  }, []);
   const [selectionQuestion, setSelectionQuestion] = useState("");
   const [preferredAiProviderId, setPreferredAiProviderId] = useState<AiProviderId>("codex-cli");
   const [languageSwitching, setLanguageSwitching] = useState<string>();
   const [languageSwitchError, setLanguageSwitchError] = useState<string>();
   const articleBodyElement = useRef<HTMLDivElement>(null);
   useReaderVideos(entry.id, visibleArticle, articleBodyElement);
+  useReadingProgress(articleBodyElement, entry, !browsing && !rewriteVisible && !loading ? article : undefined,
+    rewriteVisible ? rewriteResult : undefined, onPositionRestored);
   const readerWorkspaceElement = useRef<HTMLDivElement>(null);
   const { documentId, loadImage: loadReaderImage } = useReaderImages(entry.id, visibleArticle, readerWorkspaceElement);
   const beginArticleRequest = useReaderRequest(entry.id);
@@ -247,7 +253,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
       if (animation !== undefined) return;
       animation = window.requestAnimationFrame(() => {
         animation = undefined;
-        const range = selectionAnchor.current;
+        const range = selectionAnchor.current?.range;
         if (!range || !workspace.isConnected || !workspace.contains(range.commonAncestorContainer)) return;
         const bounds = workspace.getBoundingClientRect();
         const frame = { left: Math.max(0, bounds.left), top: Math.max(0, bounds.top), right: Math.min(window.innerWidth, bounds.right), bottom: Math.min(window.innerHeight, bounds.bottom) };
@@ -327,7 +333,9 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     // answer unobscured instead of competing with an already-open side panel.
     setAssistantState((state) => state === "open" ? "minimized" : state);
     setSelectionQuestion("");
-    selectionAnchor.current = range.cloneRange();
+    // Scroll events may be delivered after the mouseup at the new position.
+    // Dismiss only for movement *after* selection, excluding layout restoration.
+    selectionAnchor.current = { range: range.cloneRange(), scrollTop: root.closest(".reader-scroll")?.scrollTop ?? 0 };
     setTextSelection({ text, overlay, asking: false });
   }
   function askAboutSelection(intent: Exclude<AiSelectionIntent, "ask">) {
@@ -410,7 +418,6 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
       <RewriteVersion state={rewrite} onSelect={(visible)=>{
       if (visible === rewriteVisible) return;
       setOriginalPage(undefined);resetDocumentInteractions();rewrite.setVisible(visible);
-      readerWorkspaceElement.current?.querySelector(".reader-scroll")?.scrollTo?.({top:0});
     }}/>
       <div className="reader-toolbar-center">
         {hasLanguageVariants && <div className="reader-toolbar-settings">
@@ -450,9 +457,10 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
           if (renderedEntryId.current !== original.entryId) return;
           setOriginalPage(undefined);
           setArticle(readerPresentation(original));
-          readerWorkspaceElement.current?.querySelector(".reader-scroll")?.scrollTo?.({top:0});
         }}/>}
-      <div className="reader-scroll" hidden={browsing} onScroll={textSelection ? clearTextSelection : undefined}>
+      <div className="reader-scroll" hidden={browsing} onScroll={textSelection ? event => {
+        if (event.currentTarget.scrollTop !== selectionAnchor.current?.scrollTop) clearTextSelection();
+      } : undefined}>
         {!rewriteVisible && loading && <div className="reader-loading" role="status"><span className="loading-mark" /><p>正在准备适合阅读的正文…</p></div>}
         {!rewriteVisible && !loading && embedded && <div className="reader-embedded"><h1>{entry.title}</h1><p>该站点不允许自动提取正文，原文已在 Reading Hub 的受限窗口中打开。该窗口不使用外部浏览器，也不会复用登录态。</p><button type="button" className="primary-action" onClick={() => void loadArticle()}>重新打开原文</button></div>}
         {!rewriteVisible && !loading && error && <div className="reader-failure"><h1>{entry.title}</h1><p>{error}</p><div><button type="button" className="primary-action" onClick={() => void loadArticle()}>重试</button><button type="button" onClick={openEmbedded}>在应用内打开原文</button></div></div>}

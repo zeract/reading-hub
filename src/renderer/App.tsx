@@ -32,6 +32,7 @@ function AppShell() {
   const {
     sources,
     entries,
+    today,
     hasMoreEntries,
     loadingMoreEntries,
     loadingEntries,
@@ -280,6 +281,8 @@ function AppShell() {
         libraryView={libraryView}
         entrySearch={entrySearch}
         entries={entries}
+        today={today && { ...today, selectSource }}
+        unreadTotal={!libraryCountsStale && libraryView === "unread" && !entrySearch.trim() && !loadingEntries ? libraryCounts.unread : undefined}
         hasMoreEntries={hasMoreEntries}
         loadingMoreEntries={loadingMoreEntries}
         paginationError={paginationError}

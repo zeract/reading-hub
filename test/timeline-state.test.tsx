@@ -3,7 +3,7 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Timeline, SourceSidebar } from "../src/renderer/library-pane";
-import type { Entry } from "../src/shared/types";
+import type { Entry, Source } from "../src/shared/types";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -151,16 +151,16 @@ it("keeps notice dismissal available while an undo is busy", async () => {
 });
 
 
-it("marks stale sidebar counts as unavailable and restores confirmed values", async () => {
+it("marks only the favorite counter as stale and restores its confirmed value", async () => {
   const sidebar = { sources: [], groups: [], libraryView: "favorite" as const, libraryCounts: { unread: 4, favorite: 1, today: 0, newArrivals: 2 },
     collapsedGroups: {}, onSelectLibrary: vi.fn(), onSelectSource: vi.fn(), onToggleGroup: vi.fn(), onEditSource: vi.fn(), onOpenSettings: vi.fn() };
   await act(async () => root.render(<SourceSidebar {...sidebar} countsStale={false} />));
-  expect([...container.querySelectorAll(".library-filter em")].map((item) => item.textContent)).toEqual(["4", "1"]);
+  expect([...container.querySelectorAll(".library-filter em")].map((item) => item.textContent)).toEqual(["1"]);
   await act(async () => root.render(<SourceSidebar {...sidebar} countsStale />));
-  expect([...container.querySelectorAll(".library-filter em")].map((item) => item.textContent)).toEqual(["—", "—"]);
-  expect(container.querySelectorAll('[aria-label="计数暂未更新"]')).toHaveLength(2);
+  expect([...container.querySelectorAll(".library-filter em")].map((item) => item.textContent)).toEqual(["—"]);
+  expect(container.querySelectorAll('[aria-label="计数暂未更新"]')).toHaveLength(1);
   await act(async () => root.render(<SourceSidebar {...sidebar} libraryCounts={{ ...sidebar.libraryCounts, favorite: 0 }} countsStale={false} />));
-  expect([...container.querySelectorAll(".library-filter em")].map((item) => item.textContent)).toEqual(["4", "0"]);
+  expect([...container.querySelectorAll(".library-filter em")].map((item) => item.textContent)).toEqual(["0"]);
   expect(container.querySelector('[aria-label="计数暂未更新"]')).toBeNull();
 });
 
@@ -194,4 +194,104 @@ it("labels undated content with its first local collection date, not a later obs
   await render({ entries: [{ ...entries[0], createdAt, observedAt: new Date(2026, 8, 10, 12).getTime() }] });
   const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" }).format(createdAt);
   expect(container.querySelector(".entry-source")?.textContent).toContain(`收集于 ${date}`);
+});
+
+it("uses the confirmed unread total in the unread timeline, never for search results or other views", async () => {
+  await render({ libraryView: "unread", unreadTotal: 127 });
+  expect(container.querySelector(".count")?.textContent).toBe("127 篇内容");
+  await render({ libraryView: "unread", entrySearch: "First", unreadTotal: 127 });
+  expect(container.querySelector(".count")?.textContent).toBe("1+ 篇匹配");
+  await render({ libraryView: "unread" });
+  expect(container.querySelector(".count")?.textContent).toBe("1+ 篇内容");
+  await render({ libraryView: "all", unreadTotal: 127 });
+  expect(container.querySelector(".count")?.textContent).toBe("2+ 篇内容");
+});
+
+function todayFixture() {
+  const a: Source = { id: "A", title: "Feed A", kind: "rss", url: "https://example.com/a", status: "active",
+    pollingEnabled: true, consecutiveEmpty: 0, failureCount: 0, createdAt: 1, updatedAt: 1 };
+  const b: Source = { ...a, id: "B", title: "Feed B", url: "https://example.com/b", kind: "generic" };
+  const sourceById = new Map([[a.id, a], [b.id, b]]);
+  const cards = Array.from({ length: 8 }, (_, i) => ({ ...entries[0], id: "a" + i, sourceId: a.id, author: "Author" }));
+  const other = { ...entries[1], sourceId: b.id };
+  const today: NonNullable<typeof props.today> = {
+    total: 9,
+    groups: new Map([
+      ["A", { total: 8, expanded: false, hasMore: false, loading: false }],
+      ["B", { total: 1, expanded: false, hasMore: false, loading: false }]
+    ]),
+    selectSource: vi.fn(), toggle: vi.fn(), loadMore: vi.fn()
+  };
+  const view = (count: number) => ({ today, entries: [...cards.slice(0, count), other], sourceById,
+    libraryView: "today" as const, hasMoreEntries: false });
+  return { today, view, a };
+}
+
+it("routes compact source headings separately from cards and preserves focus at the five-item disclosure", async () => {
+  const { today, view } = todayFixture();
+  await render(view(5));
+  expect(container.querySelector(".count")?.textContent).toBe("9 篇内容");
+  expect(container.querySelectorAll(".entry-card")).toHaveLength(6);
+  const headings = [...container.querySelectorAll<HTMLButtonElement>(".today-source-heading")];
+  expect(headings.map(button => button.textContent)).toEqual(["Feed A", "Feed B"]);
+  expect(container.querySelector(".entry-attribution")?.textContent).toBe("Author");
+  await act(async () => headings[1].click());
+  expect(today.selectSource).toHaveBeenCalledExactlyOnceWith("B");
+  expect(props.onOpenEntry).not.toHaveBeenCalled();
+  const toggle = container.querySelector<HTMLButtonElement>(".today-toggle")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.textContent).toBe("展开其余 3 篇");
+  expect(toggle.closest("[data-entry-id]")?.getAttribute("data-entry-id")).toBe("a4");
+  await act(async () => { toggle.focus(); toggle.click(); });
+  expect(today.toggle).toHaveBeenCalledExactlyOnceWith("A");
+  today.groups.set("A", { total: 8, expanded: true, hasMore: true, loading: true });
+  await render(view(5));
+  expect(document.activeElement).toBe(toggle);
+  const loading = container.querySelector<HTMLButtonElement>(".today-more")!;
+  expect(loading.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => loading.click());
+  expect(today.loadMore).not.toHaveBeenCalled();
+  today.groups.set("A", { total: 8, expanded: true, hasMore: false, loading: false });
+  await render(view(8));
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(toggle.textContent).toBe("收起");
+  expect(container.querySelectorAll(".entry-card")).toHaveLength(9);
+  expect(container.querySelector(".today-more")).toBeNull();
+  await act(async () => toggle.click());
+  today.groups.set("A", { total: 8, expanded: false, hasMore: false, loading: false });
+  await render(view(5));
+  expect(document.activeElement).toBe(toggle);
+  expect(container.querySelectorAll(".entry-card")).toHaveLength(6);
+});
+
+it("routes retry within the right source and focuses the newly appended item after pagination", async () => {
+  const { today, view } = todayFixture();
+  today.groups.set("A", { total: 8, expanded: true, hasMore: true, loading: false, error: "<script>bad()</script>" });
+  await render({ ...view(6), hasMoreEntries: true });
+  expect(container.querySelector(".entry-load-more button")?.textContent).toBe("加载更多来源");
+  expect(container.querySelector(".today-controls [role=alert]")?.textContent).toContain("<script>");
+  expect(container.querySelector(".today-controls script")).toBeNull();
+  const retry = container.querySelector<HTMLButtonElement>(".today-more")!;
+  expect(retry.textContent).toBe("重试加载");
+  await act(async () => { retry.focus(); retry.click(); });
+  expect(today.loadMore).toHaveBeenCalledExactlyOnceWith("A");
+  expect(props.onLoadMore).not.toHaveBeenCalled();
+  today.groups.set("A", { total: 8, expanded: true, hasMore: true, loading: true });
+  await render(view(6));
+  expect(document.activeElement).toBe(retry);
+  today.groups.set("A", { total: 8, expanded: true, hasMore: false, loading: false });
+  await render(view(8));
+  expect(document.activeElement).toBe(container.querySelector('[data-entry-id="a6"] .entry-main'));
+});
+
+it("leaves source, search, unread and global chronological lists flat", async () => {
+  const { view, a } = todayFixture();
+  const base = view(8);
+  for (const query of [{ activeSource: a }, { entrySearch: "First" }, { libraryView: "all" as const },
+    { libraryView: "unread" as const }, { libraryView: "favorite" as const }]) {
+    await render({ ...base, ...query });
+    expect(container.querySelector(".today-source-heading, .today-toggle")).toBeNull();
+    expect(container.querySelector(".entry-attribution")?.textContent).toBe("Feed A · Author");
+  }
 });

@@ -109,6 +109,7 @@ it("keeps the article open and preserves focus on a surviving row when its neigh
   expect(container.querySelector('[data-entry-id="entry"]')).toBeNull();
   expect(document.activeElement).toBe(neighbour);
   expect(neighbour.closest('[role="listitem"]')?.getAttribute("aria-posinset")).toBe("1");
-  expect(unread.querySelector("em")?.textContent).toBe("1");
+  expect(unread.querySelector("em")).toBeNull();
+  expect(container.querySelector(".timeline .count")?.textContent).toBe("1 篇内容");
   expect(pages).not.toHaveBeenCalled();
 });

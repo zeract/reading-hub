@@ -414,3 +414,93 @@ it("refreshes again for a newer revision received during the current reload and 
  await act(async()=>{notify(3);await vi.advanceTimersByTimeAsync(100);});expect(library.entryLoadFailed).toBe(true);
  await act(async()=>{notify(3);await vi.advanceTimersByTimeAsync(100);});expect(library.entryLoadFailed).toBe(false);
 });
+
+describe("Today source continuations", () => {
+  function parts(sourceId: string, rows: Entry[]): EntryPage {
+    const entries = rows.slice(0, 5);
+    const last = entries.at(-1)!;
+    return { entries, todayGroups: [{ sourceId, total: rows.length, ...(rows.length > 5 ? {
+      nextCursor: { id: last.id, createdAt: last.createdAt, observedAt: last.createdAt }
+    } : {}) }] };
+  }
+
+  async function grouped() {
+    const other = { ...records[0], sourceId: "other", id: "other" };
+    listPage.mockImplementation(async (query: EntryPageQuery) => {
+      if (query.todayGroup === "preview") {
+        const first = parts("source", records);
+        const second = parts("other", [other]);
+        return { entries: [...first.entries, other], todayGroups: [...first.todayGroups!, ...second.todayGroups!] };
+      }
+      if (query.todayGroup?.sourceId === "source") {
+        const start = records.findIndex(entry => entry.id === query.cursor?.id) + 1;
+        const entries = records.slice(start, start + 100);
+        const last = entries.at(-1)!;
+        return { entries, nextCursor: start + entries.length < records.length
+          ? { id: last.id, createdAt: last.createdAt, observedAt: last.createdAt } : undefined };
+      }
+      return { entries: records.filter(entry => entry.id === query.search) };
+    });
+    vi.mocked(window.reader.getLibraryCounts).mockImplementation(async () => ({ unread: 0, favorite: 0, today: records.length + 1 }));
+    await act(async () => library.reload());
+  }
+
+  it("rebuilds just the expanded depth against a fresh preview, preserves marks, and releases overflow on collapse", async () => {
+    await grouped();
+    expect(library.entries).toHaveLength(6);
+    expect(library.today?.total).toBe(206);
+    await act(async () => library.today!.toggle("source"));
+    expect(library.entries).toHaveLength(106);
+    expect(library.entries.at(-1)?.id).toBe("other");
+    const id = "66";
+    await act(async () => library.applyEntryState(id, "favorite", true));
+    expect(library.entries.find(entry => entry.id === id)?.favorite).toBe(true);
+    expect(library.today?.groups.get("source")).toMatchObject({ expanded: true, hasMore: true });
+    records = records.filter(entry => entry.id !== "0" && entry.id !== "66");
+    listPage.mockClear();
+    await act(async () => library.reload());
+    expect(listPage).toHaveBeenCalledTimes(2);
+    expect(listPage.mock.lastCall?.[0].cursor.id).toBe("5");
+    expect(library.entries).toHaveLength(106);
+    expect(library.entries.some(entry => entry.id === id)).toBe(false);
+    await act(async () => library.today!.loadMore("source"));
+    expect(library.entries).toHaveLength(204);
+    expect(library.today?.groups.get("source")?.hasMore).toBe(false);
+    await act(async () => library.today!.toggle("source"));
+    expect(library.entries.map(e => e.id)).toEqual(["1", "2", "3", "4", "5", "other"]);
+  });
+
+  it("keeps a retry scoped to its group and prevents late responses from undoing a collapse or replacing search", async () => {
+    await grouped();
+    listPage.mockRejectedValueOnce(new Error("storage unavailable"));
+    await act(async () => library.today!.toggle("source"));
+    expect(library.today?.groups.get("source")?.error).toBe("storage unavailable");
+    expect(library.entries).toHaveLength(6);
+    await act(async () => library.today!.loadMore("source"));
+    expect(library.entries).toHaveLength(106);
+    expect(library.today?.groups.get("source")?.error).toBeUndefined();
+    for (const action of ["collapse", "search"]) {
+      let finish!: (page: EntryPage) => void;
+      listPage.mockImplementationOnce(() => new Promise<EntryPage>(resolve => { finish = resolve; }));
+      let pending!: Promise<void> | undefined;
+      await act(async () => { pending = library.today!.loadMore("source"); });
+      await act(async () => action === "collapse" ? library.today!.toggle("source") : library.setEntrySearch("170"));
+      await act(async () => { finish({ entries: [records[106]] }); await pending; });
+      expect(library.entries.some(entry => entry.id === "106")).toBe(false);
+      if (action === "collapse") await act(async () => library.today!.toggle("source"));
+    }
+    expect(library.today).toBeUndefined();
+    expect(library.entries.map(e => e.id)).toEqual(["170"]);
+  });
+
+  it("drops expanded depths on the next local day", async () => {
+    await grouped();
+    const tomorrow = listPage.mock.lastCall![0].endAt;
+    await act(async () => library.today!.toggle("source"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(tomorrow + 1));
+    await act(async () => library.reload());
+    expect(library.today?.groups.get("source")?.expanded).toBe(false);
+    expect(library.entries).toHaveLength(6);
+  });
+});

@@ -297,6 +297,42 @@ async function startLibrary(root: string) {
   } catch (error) { await writer.close(); throw error; }
 }
 
+it("reads the same Today groups before and after startup handoff without changing the stored library", async () => {
+  const root = mkdtempSync(path.join(directory, "today-"));
+  const file = path.join(root, "reading-hub.sqlite");
+  const db = new ReadingDatabase(file);
+  const query = { collectedToday: true, startAt: 1, endAt: 86400001, todayGroup: "preview" } as const;
+  const before = (() => {
+    try {
+      const source = db.createSource({ url: "https://example.org/feed", kind: "rss", title: "Daily", pollingEnabled: true });
+      db.saveEntries(Array.from({ length: 6 }, (_, i) => {
+        const url = "https://example.org/" + i;
+        return { id: "post-" + i, sourceId: source.id, url, canonicalUrl: url, title: "Post " + i,
+          contentHash: "hash-" + i, read: i === 0, favorite: i === 1, createdAt: i + 1, publishedAt: i + 1 };
+      }));
+      return db.listEntries();
+    } finally { db.close(); }
+  })();
+  const location = await prepareStartupLibrary({ canonicalDirectory: root, legacyDirectories: [] },
+    new StorageWorkerClient(undefined, startupWorkerFile));
+  if (location.kind !== "preview") throw new Error("Expected a library preview");
+  const worker = new StorageWorkerClient(file, workerFile, location.snapshot);
+  try {
+    await worker.openPreview();
+    const page = await worker.query("listEntryPage", query);
+    expect(page.entries).toEqual(before.slice(0, 5));
+    const group = page.todayGroups![0];
+    expect(group.total).toBe(6);
+    await location.verified;
+    await worker.enableWrites();
+    expect(await worker.query("listEntryPage", query)).toEqual(page);
+    const rest = await worker.query("listEntryPage", { ...query, todayGroup: { sourceId: group.sourceId }, cursor: group.nextCursor });
+    expect(rest.entries).toEqual(before.slice(5));
+  } finally { await worker.close(); }
+  const reopened = new ReadingDatabase(file, "readonly");
+  try { expect(reopened.listEntries()).toEqual(before); } finally { reopened.close(); }
+});
+
 it("checkpoints a drained session, reuses one check across restarts, then verifies the upgraded database", async () => {
   const root = path.join(directory, "quick-start");
   const first = await startLibrary(root);

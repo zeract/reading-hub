@@ -1,10 +1,11 @@
-import type { Entry, EntryListQuery, EntryPage, EntryPageCursor, EntryPageQuery } from "../shared/types";
+import type { Entry, EntryListQuery, EntryPage, EntryPageCursor, EntryPageQuery, TodayGroup } from "../shared/types";
 
 /** A small page keeps the three-column desktop layout responsive on large feeds. */
 export const ENTRY_PAGE_SIZE = 100;
 
 export function firstEntryPageQuery(query: EntryListQuery): EntryPageQuery {
-  return { ...query, pageSize: ENTRY_PAGE_SIZE };
+  const overview = query.collectedToday && !query.sourceId && !query.search;
+  return { ...query, ...(overview ? { todayGroup: "preview" } : {}), pageSize: ENTRY_PAGE_SIZE };
 }
 
 export function nextEntryPageQuery(query: EntryListQuery, cursor: EntryPageCursor): EntryPageQuery {
@@ -18,22 +19,37 @@ export async function readLoadedEntryPages(
   readPage: (query: EntryPageQuery) => Promise<EntryPage>,
   isCurrent: () => boolean
 ): Promise<(EntryPage & { pageCount: number }) | undefined> {
-  const entries: Entry[] = [];
-  const seen = new Set<string>();
+  const pages: EntryPage[] = [];
   let cursor: EntryPageCursor | undefined;
   let loaded = 0;
   do {
     if (!isCurrent()) return undefined;
     const page = await readPage(cursor ? nextEntryPageQuery(query, cursor) : firstEntryPageQuery(query));
     if (!isCurrent()) return undefined;
-    for (const entry of page.entries) {
-      if (seen.has(entry.id)) continue;
-      seen.add(entry.id); entries.push(entry);
-    }
+    pages.push(page);
     cursor = page.nextCursor;
     loaded += 1;
   } while (cursor && loaded < pageCount);
-  return { entries, nextCursor: cursor, pageCount: loaded };
+  return { ...combineEntryPages(pages), pageCount: loaded };
+}
+
+/** Merge once per refresh. A source that moved between page reads must
+ * not acquire two headers or reintroduce a stale preview after expansion. */
+export function combineEntryPages(pages: EntryPage[]): EntryPage {
+  const entries: Entry[] = [];
+  const seen = new Set<string>();
+  const groups = new Map<string, TodayGroup>();
+  for (const page of pages) {
+    for (const entry of page.entries) {
+      if (seen.has(entry.id) || groups.has(entry.sourceId)) continue;
+      seen.add(entry.id);
+      entries.push(entry);
+    }
+    for (const group of page.todayGroups ?? []) {
+      if (!groups.has(group.sourceId)) groups.set(group.sourceId, group);
+    }
+  }
+  return { entries, nextCursor: pages.at(-1)?.nextCursor, ...(pages[0]?.todayGroups ? { todayGroups: [...groups.values()] } : {}) };
 }
 
 /**
@@ -41,10 +57,5 @@ export async function readLoadedEntryPages(
  * Preserve their order and retain only one instance of each content card.
  */
 export function mergeEntryPages(first: Entry[], second: Entry[]): Entry[] {
-  const seen = new Set<string>();
-  return [...first, ...second].filter((entry) => {
-    if (seen.has(entry.id)) return false;
-    seen.add(entry.id);
-    return true;
-  });
+  return combineEntryPages([{ entries: first }, { entries: second }]).entries;
 }

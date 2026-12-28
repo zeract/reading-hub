@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EntryListQuery, EntryPage, LibraryCounts, Source } from "../shared/types";
-import { ENTRY_PAGE_SIZE, mergeEntryPages, nextEntryPageQuery, readLoadedEntryPages } from "./entry-pagination";
+import type { EntryListQuery, LibraryCounts, Source } from "../shared/types";
+import { changeTodayGroup, overviewGroups, restoreTodayGroups, type LibraryPage } from "./today-overview";
+import { ENTRY_PAGE_SIZE, combineEntryPages, mergeEntryPages, nextEntryPageQuery, readLoadedEntryPages } from "./entry-pagination";
 import { errorMessage } from "./errors";
 import { entryQueryForLibrary, type LibraryView } from "./library-view";
 import { groupSources } from "./source-groups";
@@ -16,12 +17,12 @@ const EMPTY_LIBRARY_COUNTS: LibraryCounts = { unread: 0, favorite: 0, today: 0 }
  */
 export function useLibraryData() {
   const [sources, setSources] = useState<Source[]>([]);
-  const [page, setPage] = useState<EntryPage>({ entries: [] });
+  const [page, setPage] = useState<LibraryPage>({ entries: [] });
   const { entries, nextCursor: nextEntryCursor } = page;
   // Keep the accepted rows and keyset cursor together. A retained write
   // callback can finish before React has rendered the preceding commit.
   const accepted = useRef(page);
-  const accept = useCallback((next: EntryPage) => {
+  const accept = useCallback((next: LibraryPage) => {
     accepted.current = next;
     setPage(next);
   }, []);
@@ -48,12 +49,12 @@ export function useLibraryData() {
   // Called only after a successful write, before reload invalidates in-flight
   // reads. Keep visible cards current even if that follow-up read fails.
   const applyEntryState = useCallback((entryId: string, field: "read" | "favorite", value: boolean) => {
-    const { entries, nextCursor } = accepted.current;
+    const { entries } = accepted.current;
     const index = entries.findIndex((entry) => entry.id === entryId);
     if (index < 0 || entries[index][field] === value) return;
     const next = [...entries];
     next[index] = { ...entries[index], [field]: value };
-    accept({ entries: next, nextCursor });
+    accept({ ...accepted.current, entries: next });
   }, [accept]);
 
   const reload = useCallback(async (commit?: EntryCommit) => {
@@ -105,11 +106,13 @@ export function useLibraryData() {
         window.reader.getLibraryCounts()
       ]);
       if (!isCurrent() || !nextPage) return;
+      const refreshed = await restoreTodayGroups(query, nextPage, () => sameQuery ? accepted.current : nextPage, isCurrent);
+      if (!isCurrent() || !refreshed) return;
       lastRevision.current = revision;
       loadedPageCount.current = nextPage.pageCount;
       loadedQuery.current = query;
       setSources(nextSources);
-      accept(nextPage);
+      accept(refreshed);
       setLibraryCounts(nextLibraryCounts);
       setLibraryCountsStale(false);
       setReloadError(undefined);
@@ -219,7 +222,7 @@ export function useLibraryData() {
     try {
       const nextPage = await window.reader.listEntryPage(nextEntryPageQuery(query, cursor));
       if (generation !== pageGeneration.current) return;
-      accept({ entries: mergeEntryPages(accepted.current.entries, nextPage.entries), nextCursor: nextPage.nextCursor });
+      accept({ ...combineEntryPages([accepted.current, nextPage]), expanded: accepted.current.expanded });
       loadedPageCount.current += 1;
       setPaginationError(undefined);
     } catch (error) {
@@ -240,12 +243,25 @@ export function useLibraryData() {
     navigateLibrary({ view: current.view, sourceId: undefined, search: "" });
   }, [navigateLibrary]);
 
+  const changeGroup = useCallback((id: string, toggle: boolean) => {
+    const query = loadedQuery.current;
+    if (!query?.collectedToday || !accepted.current.todayGroups) return;
+    return changeTodayGroup(query, id, toggle, () => accepted.current, accept);
+  }, [accept]);
+  const today = useMemo(() => page.todayGroups ? {
+    total: libraryCounts.today,
+    groups: overviewGroups(page),
+    toggle: (id: string) => changeGroup(id, true),
+    loadMore: (id: string) => changeGroup(id, false)
+  } : undefined, [page, libraryCounts.today, changeGroup]);
+
   const sourceById = useMemo(() => new Map(sources.map((source) => [source.id, source])), [sources]);
   const activeSource = activeSourceId ? sourceById.get(activeSourceId) : undefined;
   const sourceGroups = useMemo(() => groupSources(sources), [sources]);
 
   return {
     sources,
+    today,
     entries,
     hasMoreEntries: Boolean(nextEntryCursor),
     loadingMoreEntries,

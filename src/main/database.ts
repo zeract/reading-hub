@@ -48,6 +48,7 @@ import {
   repairScourRedirectEntries
 } from "./persistence/legacy-content-repair";
 import { migrateDatabaseSchema } from "./persistence/schema";
+import { TODAY_PREVIEW_SIZE } from "../shared/today";
 import { afterEntryCursor, entryPageCursor, ENTRY_ORDER_BY } from "./persistence/entry-order";
 
 type SourceRow = {
@@ -817,6 +818,13 @@ export class ReadingDatabase {
     const filter = this.entryFilter(query);
     if (!filter) return { entries: [] };
     const { conditions, parameters } = filter;
+    if (query.todayGroup === "preview") return this.todayPreview(query, conditions, parameters);
+    if (query.todayGroup) {
+      // Shared entries are attributed to their displayed primary source once.
+      // Opening a source from its header still includes all of its origins.
+      conditions.push("entries.source_id = ?");
+      parameters.push(query.todayGroup.sourceId);
+    }
     if (query.cursor) {
       // A row-value comparison lets entries_collection seek directly to the
       // cursor and retain index order, instead of merging two OR ranges or
@@ -839,6 +847,49 @@ export class ReadingDatabase {
     return {
       entries,
       ...(rows.length > pageSize && lastEntry ? { nextCursor: entryPageCursor(lastEntry) } : {})
+    };
+  }
+
+  /** Rank just today's keys, then fetch card fields only for the visible
+   * previews. A page ends on a source boundary. Its cursor is the last
+   * group's newest entry, independent of that group's overflow cursor. */
+  private todayPreview(query: EntryPageQuery, conditions: string[], parameters: Array<string | number>): EntryPage {
+    const limit = Math.max(1, Math.floor(boundedPageSize(query.pageSize) / TODAY_PREVIEW_SIZE));
+    const after = query.cursor && afterEntryCursor(query.cursor);
+    const rows = this.db.prepare(`WITH ranked AS (
+      SELECT id, source_id, timeline_group, timeline_published, timeline_observed, created_at,
+        ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY ${ENTRY_ORDER_BY}) AS ordinal,
+        COUNT(*) OVER (PARTITION BY source_id) AS total
+      FROM entries WHERE ${conditions.join(" AND ")}
+    ), heads AS (
+      SELECT source_id, ROW_NUMBER() OVER (ORDER BY ${ENTRY_ORDER_BY}) AS position
+      FROM ranked entries WHERE ordinal = 1 ${after ? "AND " + after.sql : ""}
+      ORDER BY ${ENTRY_ORDER_BY} LIMIT ?
+    )
+    SELECT entries.*, ranked.ordinal, ranked.total, heads.position
+    FROM heads JOIN ranked USING(source_id) JOIN entries ON entries.id = ranked.id
+    WHERE ranked.ordinal <= ? ORDER BY heads.position, ranked.ordinal`)
+      .all(...parameters, ...(after?.parameters ?? []), limit + 1, TODAY_PREVIEW_SIZE) as Array<EntryRow & {
+        total: number; ordinal: number; position: number;
+      }>;
+    const entries: Entry[] = [];
+    const todayGroups: NonNullable<EntryPage["todayGroups"]> = [];
+    let head: Entry | undefined;
+    for (const row of rows) {
+      if (row.position > limit) break;
+      const entry = entryFromRow(row);
+      entries.push(entry);
+      if (row.ordinal === 1) {
+        head = entry;
+        todayGroups.push({ sourceId: entry.sourceId, total: row.total });
+      }
+      if (row.ordinal === TODAY_PREVIEW_SIZE && row.total > row.ordinal) {
+        todayGroups[todayGroups.length - 1].nextCursor = entryPageCursor(entry);
+      }
+    }
+    return {
+      entries: this.withOrigins(entries), todayGroups,
+      ...(head && rows.at(-1)!.position > limit ? { nextCursor: entryPageCursor(head) } : {})
     };
   }
 

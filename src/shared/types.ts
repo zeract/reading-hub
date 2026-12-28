@@ -218,11 +218,20 @@ export interface EntryPageCursor {
 export interface EntryPageQuery extends Omit<EntryListQuery, "limit"> {
   pageSize?: number;
   cursor?: EntryPageCursor;
+  /** Page whole preview groups, or continue a single group's primary entries. */
+  todayGroup?: "preview" | { sourceId: string };
+}
+
+export interface TodayGroup {
+  sourceId: string;
+  total: number;
+  nextCursor?: EntryPageCursor;
 }
 
 /** One page of locally stored entry metadata. */
 export interface EntryPage {
   entries: Entry[];
+  todayGroups?: TodayGroup[];
   nextCursor?: EntryPageCursor;
 }
 

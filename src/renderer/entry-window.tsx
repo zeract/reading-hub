@@ -14,8 +14,9 @@ export function entryWindowRange(range: Range, focused: number | undefined): num
 // An index/identity target remains live across estimate -> measured changes;
 // one absolute scrollToOffset command does not.
 export const entryWindowScrollPolicy = { anchorTo: 'end' as const, followOnAppend: false as const, scrollEndThreshold: 0 };
-export function EntryWindow({ ids, scrollRef, render }: {
+export function EntryWindow({ ids, total, scrollRef, render }: {
     ids: string[];
+    total?: number;
     scrollRef: RefObject<HTMLElement | null>;
     render: (index: number) => ReactNode;
 }) {
@@ -26,7 +27,9 @@ export function EntryWindow({ ids, scrollRef, render }: {
     useLayoutEffect(() => mounted(true), []);
     const [focusedId, setFocusedId] = useState<string>();
     const focused = focusedId === undefined ? undefined : ids.indexOf(focusedId);
-    const enabled = ids.length > 40;
+    // Use the same measurement model while a large day expands and folds.
+    // Only actually visible articles contribute rows and accessibility counts.
+    const enabled = Math.max(total ?? 0, ids.length) > 40;
     const previousIds = useRef(ids);
     const anchor = useRef<{
         id: string;

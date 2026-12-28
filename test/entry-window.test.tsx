@@ -4,7 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {EntryWindow,entryWindowRange} from '../src/renderer/entry-window';
 let container:HTMLDivElement,root:Root;
-function Fixture({count=2000}:{count?:number}){const ref=useRef<HTMLDivElement>(null);return <div ref={ref}><EntryWindow ids={Array.from({length:count},(_,i)=>String(i))} scrollRef={ref} render={i=><button>Entry {i}</button>}/></div>;}
+function Fixture({count=2000,total}:{count?:number;total?:number}){const ref=useRef<HTMLDivElement>(null);return <div ref={ref}><EntryWindow ids={Array.from({length:count},(_,i)=>String(i))} total={total} scrollRef={ref} render={i=><button>Entry {i}</button>}/></div>;}
 beforeEach(()=>{
  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
  vi.stubGlobal('ResizeObserver',class{observe(){}unobserve(){}disconnect(){}});
@@ -23,6 +23,24 @@ it('bounds a large list and exposes logical position/count to assistive technolo
 });
 it('keeps small lists fully mounted and releases virtual observers on shrink',async()=>{
  await act(async()=>root.render(<Fixture/>));await act(async()=>root.render(<Fixture count={3}/>));expect(container.querySelectorAll('button')).toHaveLength(3);expect(container.querySelector('.is-virtual')).toBeNull();
+});
+it("keeps the disclosure row and focus stable across a large expansion while exposing only visible article positions", async () => {
+ const show = async (count:number) => act(async()=>root.render(<Fixture count={count} total={400}/>));
+ await show(5);
+ const row = container.querySelector<HTMLElement>('[data-index="4"]')!;
+ const focused = row.querySelector("button")!;
+ await act(async()=>focused.focus());
+ expect(row.classList.contains("is-virtual")).toBe(true);
+ expect(row.getAttribute("aria-setsize")).toBe("5");
+ await show(105);
+ expect(document.activeElement).toBe(focused);
+ expect(container.querySelector('[data-index="5"]')).not.toBeNull();
+ expect(container.querySelectorAll("button").length).toBeLessThan(30);
+ expect(row.getAttribute("aria-setsize")).toBe("105");
+ await show(5);
+ expect(document.activeElement).toBe(focused);
+ expect(row.getAttribute("aria-setsize")).toBe("5");
+ expect(container.querySelector('[data-index="5"]')).toBeNull();
 });
 it('pins focus neighbours and both native keyboard entry points without retaining intermediate rows',()=>{
  const range={startIndex:500,endIndex:510,count:2000,overscan:6};

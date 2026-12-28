@@ -85,13 +85,17 @@ it("reanchors a retained selection after reflow without resending and still clos
   await act(async () => { window.dispatchEvent(new Event("resize")); await new Promise(resolve => window.requestAnimationFrame(resolve)); });
   expect(card.style.top).not.toBe(oldTop);
   expect(start).toHaveBeenCalledTimes(1);
-  await act(async () => container.querySelector(".reader-scroll")!.dispatchEvent(new Event("scroll")));
+  const scroll = container.querySelector(".reader-scroll")!;
+  scroll.scrollTop += 30;
+  await act(async () => scroll.dispatchEvent(new Event("scroll")));
   expect(container.querySelector(".selection-assistant-card")).toBeNull();
   expect(start).toHaveBeenCalledTimes(1);
 });
 
 
 it("keeps the selection question draft during IME Escape and dismisses on a later ordinary Escape", async () => {
+  const scroll = container.querySelector(".reader-scroll")!;
+  scroll.scrollTop = 70;
   await selectText();
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".reader-selection-toolbar button")].find((button) => button.textContent === "提问")!.click());
   const input = container.querySelector<HTMLInputElement>(".reader-selection-toolbar input")!;
@@ -100,6 +104,8 @@ it("keeps the selection question draft during IME Escape and dismisses on a late
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
   });
+  // A previously scheduled scroll event reaches the renderer after focus.
+  await act(async () => scroll.dispatchEvent(new Event("scroll")));
   expect(container.querySelector(".reader-selection-toolbar input")).toBe(input);
   expect(input.value).toBe("解释这段文字");
   expect(start).not.toHaveBeenCalled();

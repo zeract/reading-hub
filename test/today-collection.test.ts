@@ -30,6 +30,9 @@ it("keeps initial imports distinct across preview, failed retry, restart, repeat
     const listed = db.listEntries(query);
     expect(listed.map(e => e.title).sort()).toEqual([...titles].sort());
     expect(db.getLibraryCounts(now).today).toBe(titles.length);
+    const overview = db.listEntryPage({ ...query, todayGroup: "preview" });
+    expect(overview.entries.map(entry => entry.id).sort()).toEqual(listed.map(entry => entry.id).sort());
+    expect(overview.todayGroups!.reduce((sum, group) => sum + group.total, 0)).toBe(titles.length);
     const paged: string[] = [];
     let cursor;
     do {

@@ -195,6 +195,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .entry-load-more p { margin: 0; }
 .entry-pagination-error { max-width: 100%; color: var(--danger); line-height: 1.45; }
 .entry-load-more button { min-width: 96px; }
+.today-source-heading { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 30px; margin-top: 5px; padding: 4px 9px 4px 17px; border: 0; border-radius: var(--control-radius); background: transparent; color: var(--accent-deep); font: 600 var(--control-font-size)/1.4 var(--font-ui); text-align: left; }
+.today-source-heading:hover { background: var(--hover); }
+.today-source-heading span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-source-heading svg, .today-toggle svg { flex: none; width: 14px; height: 14px; }
+.today-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 4px 6px; }
+.today-controls .action-button { --button-border: transparent; --button-surface: transparent; --button-ink: var(--accent-deep); }
+.today-controls .entry-pagination-error { flex-basis: 100%; margin-left: 11px; font-size: 12px; }
+.today-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.today-more[aria-disabled="true"] { --button-ink: var(--muted); cursor: wait; }
 
 .entry-card { position: relative; padding: 9px 7px 4px 17px; border-bottom: 1px solid var(--line); border-radius: 0; transition: background-color .14s ease,color .14s ease; }
 .entry-card::before { position: absolute; top: 17px; left: 4px; width: 6px; height: 6px; border-radius: 50%; background: transparent; content: ""; }

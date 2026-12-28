@@ -53,11 +53,13 @@ it("shows the empty-source hint when only legacy unsubscribed records remain", a
   expect(container.querySelector(".source-filter")).toBeNull();
 });
 
-it("keeps navigation counts, click routing and subscribed totals unchanged", async () => {
+it("shows only favorite counts while preserving unread navigation and subscribed totals", async () => {
   await render();
-  expect([...container.querySelectorAll('.library-filter em')].map((element) => element.textContent)).toEqual(["2", "1"]);
+  expect([...container.querySelectorAll('.library-filter em')].map((element) => element.textContent)).toEqual(["1"]);
   expect(container.querySelector('#source-heading span')?.textContent).toBe("1");
   const buttons = [...container.querySelectorAll<HTMLButtonElement>(".library-filter")];
+  expect(buttons[2].textContent).toBe("未读");
+  expect(buttons[3].querySelector("em")?.textContent).toBe("1");
   await act(async () => { for (const button of buttons) button.click(); });
   expect(vi.mocked(props.onSelectLibrary).mock.calls.flat()).toEqual(["all", "today", "unread", "favorite"]);
 });
