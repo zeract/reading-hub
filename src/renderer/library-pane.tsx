@@ -288,14 +288,16 @@ export function EntryCard({ entry, source, grouped, selected, onRead, isEntryUpd
         <h2>{entry.title}</h2>
         {entry.summary && <p className="summary">{entry.summary}</p>}
         {facets.length > 0 && <p className="entry-facets" aria-label="文章分类">{facets.map((facet) => <span key={`${facet.scheme}\u0000${facet.key}`}>{facet.label}</span>)}</p>}
-        <p className="entry-source"><span className="entry-attribution" title={attribution}>{attribution}</span>{" "}<span className="entry-date">{date}</span></p>
       </div>
       {entry.imageUrl && <MetadataImage src={entry.imageUrl} loading="lazy" />}
+      <p className="entry-source"><span className="entry-attribution" title={attribution}>{attribution}</span>{" "}<span className="entry-date">{date}</span></p>
     </button>
+    <button type="button" className="action-button entry-action-favorite" disabled={isEntryUpdating(entry.id, "favorite")} aria-label="收藏" aria-pressed={entry.favorite} title={entry.favorite ? "取消收藏" : "收藏"} onClick={() => void onRead(entry, "favorite", !entry.favorite)}>{entry.favorite ? "★" : "☆"}</button>
     <div className="entry-actions">
-      <button type="button" className="action-button entry-action-secondary" onClick={() => onOpen(entry)}>应用内阅读</button>
+      <button type="button" className="action-button entry-action-secondary entry-action-open" aria-label="应用内阅读" title="应用内阅读" onClick={() => onOpen(entry)}>
+        <AppIcon name="reading" /><span>应用内阅读</span>
+      </button>
       <button type="button" className="action-button entry-action-secondary" disabled={isEntryUpdating(entry.id, "read")} onClick={() => void onRead(entry, "read", !entry.read)}>{entry.read ? "标为未读" : "标为已读"}</button>
-      <button type="button" className="action-button entry-action-favorite" disabled={isEntryUpdating(entry.id, "favorite")} aria-label="收藏" aria-pressed={entry.favorite} title={entry.favorite ? "取消收藏" : "收藏"} onClick={() => void onRead(entry, "favorite", !entry.favorite)}>{entry.favorite ? "★" : "☆"}</button>
       <button type="button" className="action-button entry-action-secondary delete-entry" onClick={() => void onDismiss(entry)} disabled={busy}>删除</button>
     </div>
   </article>;

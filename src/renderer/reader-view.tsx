@@ -582,7 +582,7 @@ function SelectionAssistantCard({ request, overlay, article, sourceTitle, prefer
   const excerpt = request.selection.text.length > 260 ? `${request.selection.text.slice(0, 260)}…` : request.selection.text;
   const unconfigured = providerState === "ready" && !provider;
   const error = unconfigured ? "尚未配置可用的 AI 服务，请先打开 AI 设置。" : streamError;
-  return <aside className="selection-assistant-card" data-placement={overlay.placement} data-intent={request.selection.intent} style={cardStyle} aria-label={`${selectedTextLabel(request.selection.intent)}结果`}>
+  return <aside className="selection-assistant-card" data-placement={overlay.placement} style={cardStyle} aria-label={`${selectedTextLabel(request.selection.intent)}结果`}>
     <header>
       <div><p>{selectedTextLabel(request.selection.intent)}</p><strong>{provider?.label || "AI 学习"}</strong></div>
       <button type="button" onClick={onClose} aria-label="关闭所选文字回答">×</button>

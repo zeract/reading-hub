@@ -38,7 +38,7 @@ describe("reader display-equation layout", () => {
     expect(styles).toMatch(/\.app-titlebar-actions\s*\{[^}]*height:\s*40px;[^}]*align-self:\s*start;[^}]*align-items:\s*center/s);
     expect(styles).toContain(".shell--fullscreen .app-titlebar-actions, .settings-shell--fullscreen .app-titlebar-actions { align-self: center; }");
     expect(styles).not.toContain("transform: translateY(-9px)");
-    expect(styles).toMatch(/\.app-titlebar-button:hover:not\(:disabled\),\s*\.app-titlebar-button:active:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-wash\)/s);
+    expect(styles).toMatch(/\.app-titlebar-button:hover:not\(:disabled\),\s*\.app-titlebar-button:active:not\(:disabled\),[^{]*\{[^}]*background:\s*var\(--accent-wash\)/s);
   });
 
   it("keeps selected-text actions and the local answer inside the reader without introducing a page scroll region", () => {
@@ -50,7 +50,7 @@ describe("reader display-equation layout", () => {
   });
 
   it("uses uniform toolbar surfaces and a filled icon for saved favorites", () => {
-    expect(styles).toMatch(/\.app-titlebar-button,\s*\.reader-toolbar\s+\.toolbar-icon-button,\s*\.notice-close\s*\{[^}]*border-radius:\s*var\(--control-radius\);[^}]*background:\s*var\(--paper-bright\)/s);
+    expect(styles).toMatch(/\.app-titlebar-button,\s*\.reader-toolbar\s+\.toolbar-icon-button,\s*\.notice-close\s*\{[^}]*border-radius:\s*var\(--control-radius\);[^}]*background:\s*transparent/s);
     expect(styles).toMatch(/\.reader-toolbar\s+\.toolbar-icon-button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--accent-wash\);[^}]*color:\s*var\(--accent\)/s);
     expect(styles).toContain('.reader-toolbar .favorite-button.is-favorite svg { fill: currentColor; }');
   });
@@ -79,21 +79,26 @@ describe("reader display-equation layout", () => {
     expect(styles).toMatch(/\.reader-language-switcher button\.selected\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--accent\)/s);
   });
 
-  it("uses the same neutral surfaces and serif hierarchy for navigation, settings and reading", () => {
+  it("distinguishes system labels from reading text and selection from unread state", () => {
     expect(styles).toContain("--paper: #fafafa;");
     expect(styles).toContain("--accent: var(--ink);");
-    expect(styles).toContain("--selection-surface: #e7e7e7;");
+    expect(styles).toContain("--selection-surface: #ededed;");
     expect(styles).toContain('--font-ui: -apple-system,BlinkMacSystemFont,');
     expect(styles).toMatch(/\.entry-card\.selected,\s*\.entry-card\.selected:hover\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--ink\)/s);
     expect(styles).toMatch(/\.source-filter\.selected\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--accent\)/s);
     expect(styles).toMatch(/\.library-filter\.selected\s*\{[^}]*background:\s*var\(--selection-surface-strong\)/s);
     expect(styles).toContain(".reader-selection-underlines span { position: fixed; height: 1px; background: color-mix(in srgb,var(--accent) 65%,transparent);");
     expect(styles).toMatch(/\.selection-assistant-card\s*\{[^}]*border-radius:\s*var\(--card-radius\);[^}]*box-shadow:\s*0\s+16px\s+38px\s+var\(--shadow\)/s);
-    expect(styles).toMatch(/\.selection-assistant-card\[data-intent="translate"\]\s*>\s*header\s+p\s*\{[^}]*color:\s*var\(--danger\)/s);
+    expect(styles).toContain(".entry-card:not(.read)::before { background: var(--unread-dot); }");
+    expect(styles).not.toContain(".entry-card.selected::before");
+    expect(styles).toContain("font-variant-numeric: tabular-nums;");
+    for (const role of ["panel", "section", "page"]) {
+      expect(styles.split("--font-" + role + "-title:")[1]?.split(";")[0]).toContain("var(--font-ui)");
+    }
     expect(styles).toContain("--ink: #111;");
     expect(styles).toContain("--paper-bright: #fff;");
     expect(styles).toContain("--control-radius: 4px;");
-    for (const selector of [".entry-card h2", ".settings-content h1", ".dialog h2", ".reader-ai-panel > header strong", ".ai-message-content"]) {
+    for (const selector of [".entry-card h2", ".ai-message-content"]) {
       expect(styles.split(selector + " {")[1]?.split("}")[0]).toContain("var(--font-reading)");
     }
   });
@@ -126,9 +131,10 @@ describe("reader display-equation layout", () => {
   });
 
   it("keeps secondary card actions available on hover, selection, keyboard focus, and touch", () => {
-    expect(styles).toContain(".entry-action-secondary { display: none; }");
-    expect(styles).toMatch(/\.entry-card:is\(:hover,:focus-within,\.selected\)\s+\.entry-action-secondary\s*\{\s*display:\s*inline-flex;/s);
-    expect(styles).toMatch(/@media\s*\(hover:\s*none\)\s*\{[^}]*\.entry-action-secondary\s*\{\s*display:\s*inline-flex;/s);
+    expect(styles).toMatch(/\.entry-actions\s*\{[^}]*display:\s*flex;/s);
+    expect(styles).toMatch(/@media\s*\(hover: hover\)\s*\{\s*\.entry-card:not\(\.selected\) \.entry-actions\s*\{[^}]*grid-area: 1 \/ 1;[^}]*visibility: hidden;/s);
+    expect(styles).toContain(".entry-card:not(.selected):is(:hover,:focus-within) .entry-main:not(:active) ~ .entry-actions { visibility: visible; }");
+    expect(styles).toContain(".entry-card:not(.selected):is(:hover,:focus-within) .entry-main:not(:active) .entry-source { visibility: hidden; }");
   });
 
   it("keeps the article index flat and the assistant visually subordinate to the reader", () => {

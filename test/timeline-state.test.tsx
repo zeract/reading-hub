@@ -31,17 +31,19 @@ it("labels the requested read transition and exposes the confirmed favorite stat
     const read = [...card.querySelectorAll<HTMLButtonElement>(".entry-actions button")].find((button) => button.textContent?.startsWith("标为"))!;
     const favorite = card.querySelector<HTMLButtonElement>('[aria-label="收藏"]')!;
     expect(read.textContent).toBe(entries[index].read ? "标为未读" : "标为已读");
+    expect(card.querySelector(".entry-main")?.nextElementSibling).toBe(favorite);
     expect(favorite.getAttribute("aria-pressed")).toBe(String(entries[index].favorite));
     expect(favorite.title).toBe(entries[index].favorite ? "取消收藏" : "收藏");
     await act(async () => { read.click(); favorite.click(); });
     expect(props.onUpdateEntry).toHaveBeenCalledWith(entries[index], "read", !entries[index].read);
     expect(props.onUpdateEntry).toHaveBeenCalledWith(entries[index], "favorite", !entries[index].favorite);
+    expect(props.onOpenEntry).not.toHaveBeenCalled();
   }
 });
 
 it("disables only the pending card field while keeping reading available", async () => {
   await render({ isEntryUpdating: (id, field) => id === "first" && field === "favorite" });
-  const favorites = [...container.querySelectorAll<HTMLButtonElement>('.entry-actions [aria-label="收藏"]')];
+  const favorites = [...container.querySelectorAll<HTMLButtonElement>('.entry-card > [aria-label="收藏"]')];
   expect(favorites.map((button) => button.disabled)).toEqual([true, false]);
   await act(async () => favorites[0].click());
   expect(props.onUpdateEntry).not.toHaveBeenCalled();

@@ -53,8 +53,27 @@ function page(mathJaxSvg, { preset = "reading", fontScale = 1 }) {
   // intentionally hidden but still laid out, so the audit catches grid,
   // scrolling and 125%-zoom regressions without obscuring the reader fixture.
   const collectionScopeFixture = `<section class="dialog" id="collection-dialog" style="visibility:hidden;position:fixed;left:16px;top:16px"><form class="source-settings-form"><fieldset class="source-collection-scope" id="collection-scope"><legend>文章收集范围</legend><p class="source-settings-note">文章分类只采用 Feed 或公开归档中已声明的标签；不会根据标题猜测。</p><div class="source-collection-scope__heading"><strong>文章分类</strong><button type="button">读取可用分类</button></div><div class="facet-options" id="collection-facet-options"><label class="facet-option"><input type="checkbox" checked><span>Machine Learning and long scientific systems label</span><em>1,200 篇</em></label><label class="facet-option"><input type="checkbox"><span>系统与性能优化</span><em>682 篇</em></label><label class="facet-option"><input type="checkbox"><span>AI 工程</span><em>435 篇</em></label><label class="facet-option"><input type="checkbox"><span>分布式训练</span><em>221 篇</em></label><label class="facet-option"><input type="checkbox"><span>数据科学</span><em>128 篇</em></label><label class="facet-option"><input type="checkbox"><span>Rust</span><em>83 篇</em></label><label class="facet-option"><input type="checkbox"><span>GPU</span><em>71 篇</em></label><label class="facet-option"><input type="checkbox"><span>其它长分类名称</span><em>50 篇</em></label></div><div class="history-options" id="collection-history-options"><strong>历史文章</strong><label><input type="radio" name="history" checked>只收集当前 Feed（默认）</label><label><input type="radio" name="history">按所选分类补充公开历史</label><label><input type="radio" name="history">补充全部公开历史（不筛选分类）</label><label class="history-limit">最多导入<select><option>100 篇</option></select></label></div></fieldset></form></section>`;
+  const entryFixture = `
+    <article class="entry-card selected read">
+      <button class="entry-main">
+        <div class="entry-copy">
+          <h2>这是一个在窄窗口和大字号下仍必须限制为两行显示的非常长的文章标题测试样例</h2>
+          <p class="summary">这是用于验证文章摘要在时间线卡片内会随可用列宽安全截断的长文本。它不能越过卡片边界，也不能无限增高，应在两行之后明确以省略效果收束，保持列表浏览时的视觉节奏和可读性。</p>
+        </div>
+        <img src="${largeImage}" alt="" />
+        <p class="entry-source"><span class="entry-attribution">用于检查截断的超长来源名称 · 合成作者与版权归属信息</span> <span class="entry-date">收集于 2026年11月18日</span></p>
+      </button>
+      <button class="action-button entry-action-favorite" aria-label="收藏" aria-pressed="false">☆</button>
+    </article>
+    <article class="entry-card">
+      <button class="entry-main">
+        <div class="entry-copy"><h2>另一篇待读文章</h2></div>
+        <p class="entry-source"><span class="entry-attribution">测试来源</span> <span class="entry-date">昨天</span></p>
+      </button>
+      <button class="action-button entry-action-favorite" aria-label="收藏" aria-pressed="true">★</button>
+    </article>`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${katexCss}\n${css}</style></head><body>
-    <main class="shell" id="shell"><header class="app-titlebar" id="app-titlebar"><div class="app-titlebar-actions"><button class="app-titlebar-button" aria-label="收起来源"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16M12.5 9h4"/></svg></button><button class="app-titlebar-button" aria-label="刷新"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 1.1 4M20 5v6h-6"/></svg></button><button class="app-titlebar-button app-titlebar-add" aria-label="添加来源"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div></header><aside class="sidebar" id="source-sidebar"><nav class="library-nav" id="library-nav"><div class="section-title" id="library-heading">阅读</div><button class="library-filter selected"><span><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>今日</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>未读</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.8-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z"/></svg>收藏</span><em>6</em></button></nav><section class="source-section"><div class="section-title" id="source-heading">来源 <span>12</span></div><div class="source-list"><section class="source-group"><button class="source-group-heading"><span class="source-group-label"><svg viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><svg class="folder-icon" viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.7 2H20.5v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg><span>网页与订阅</span></span><em>2</em></button><button class="source-filter selected"><span class="source-icon"><span class="source-icon-initial">测</span></span><span class="source-title">测试来源名称应仅显示一行</span></button></section></div></section><footer class="sidebar-footer"><button class="sidebar-settings-button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></svg><span>设置</span></button></footer></aside><section class="timeline" id="entry-timeline"><header><h1>一个特别长的测试来源名称</h1><span class="count">12 篇内容</span></header><form class="entry-search" id="entry-search" role="search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4.25 4.25"/></svg><input type="search" value="a long keyword query that should stay inside the source timeline" aria-label="搜索测试来源中的帖子"><button type="button" class="entry-search-clear" aria-label="清除关键词">×</button></form><div class="entry-list"><article class="entry-card selected"><button class="entry-main"><div class="entry-copy"><h2>这是一个在窄窗口和大字号下仍必须限制为两行显示的非常长的文章标题测试样例</h2><p class="summary">这是用于验证文章摘要在时间线卡片内会随可用列宽安全截断的长文本；它不能越过卡片边界，也不能无限增高，而应在两行之后明确以省略效果收束，保持列表浏览时的视觉节奏和可读性。</p><p class="entry-source"><span class="entry-attribution">用于检查截断的超长来源名称 · 合成作者与版权归属信息</span> <span class="entry-date">收集于 2026年11月18日</span></p></div></button></article><article class="entry-card"><button class="entry-main"><div class="entry-copy"><h2>另一篇待读文章</h2><p class="entry-source"><span class="entry-attribution">测试来源</span> <span class="entry-date">昨天</span></p></div></button></article></div></section>
+    <main class="shell" id="shell"><header class="app-titlebar" id="app-titlebar"><div class="app-titlebar-actions"><button class="app-titlebar-button" aria-label="收起来源"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16M12.5 9h4"/></svg></button><button class="app-titlebar-button" aria-label="刷新"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 1.1 4M20 5v6h-6"/></svg></button><button class="app-titlebar-button app-titlebar-add" aria-label="添加来源"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div></header><aside class="sidebar" id="source-sidebar"><nav class="library-nav" id="library-nav"><div class="section-title" id="library-heading">阅读</div><button class="library-filter selected"><span><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>今日</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>未读</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.8-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z"/></svg>收藏</span><em>6</em></button></nav><section class="source-section"><div class="section-title" id="source-heading">来源 <span>12</span></div><div class="source-list"><section class="source-group"><button class="source-group-heading"><span class="source-group-label"><svg viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><svg class="folder-icon" viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.7 2H20.5v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg><span>网页与订阅</span></span><em>2</em></button><button class="source-filter selected"><span class="source-icon"><span class="source-icon-initial">测</span></span><span class="source-title">测试来源名称应仅显示一行</span></button></section></div></section><footer class="sidebar-footer"><button class="sidebar-settings-button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></svg><span>设置</span></button></footer></aside><section class="timeline" id="entry-timeline"><header><h1>一个特别长的测试来源名称</h1><span class="count">12 篇内容</span></header><form class="entry-search" id="entry-search" role="search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4.25 4.25"/></svg><input type="search" value="a long keyword query that should stay inside the source timeline" aria-label="搜索测试来源中的帖子"><button type="button" class="entry-search-clear" aria-label="清除关键词">×</button></form><div class="entry-list">${entryFixture}</div></section>
     <section class="reader-view reader--scientific" data-reader-preset="${preset}" style="--reader-font-scale: ${fontScale}">
       <header class="reader-toolbar"><div class="reader-version-tabs" role="tablist" aria-label="阅读版本"><button role="tab" aria-selected="true">原文</button><button role="tab" aria-selected="false">中文改写</button></div><div class="reader-toolbar-center"><div class="reader-toolbar-settings"><div class="reader-language-switcher" id="reader-language-switcher"><button>English</button><button class="selected">中文</button></div></div></div><div class="reader-toolbar-actions"><button class="toolbar-icon-button favorite-button is-favorite">★</button><button class="toolbar-icon-button ai-toggle">✦</button><button class="toolbar-icon-button reader-focus-toggle" aria-pressed="false">⛶</button><button class="toolbar-icon-button external-button">↗</button></div></header>
       <div class="reader-workspace reader-workspace--assistant"><div class="reader-scroll"><article class="reader-article"><header><p class="reader-byline"><span>视觉回归夹具</span><span>作者 · 2026-12-28</span></p><h1>中文长标题与数学公式布局</h1></header><aside class="reader-content-notice" id="feed-summary-notice">正在显示订阅 Feed 提供的内容摘要。原页受 robots 限制，完整原文可在浏览器中打开。</aside><div class="article-body">
@@ -68,7 +87,9 @@ function page(mathJaxSvg, { preset = "reading", fontScale = 1 }) {
         <table><thead><tr><th>来源</th><th>状态</th></tr></thead><tbody><tr><td>OpenAlex</td><td>正常</td></tr></tbody></table>
         <table id="wide-reader-table"><tbody><tr>${"<td>数据列</td>".repeat(10)}</tr></tbody></table>
         <pre id="wide-reader-code"><code>${"read_next_block(); ".repeat(12)}</code></pre>
-      </div></article></div><div class="reader-selection-underlines" aria-hidden="true"><span id="selection-underline" style="left: 58vw; top: 302px; width: 124px"></span></div><section class="reader-selection-toolbar" id="selection-toolbar" style="left: 58vw; top: 308px"><button>翻译</button><button>解释</button><button>提问</button><button>×</button></section><aside class="selection-assistant-card" id="selection-card" data-placement="below" style="left: 56vw; top: 356px; width: min(330px,calc(100vw - 32px)); max-height: 250px"><header><div><p>解释所选文字</p><strong>本机 Codex</strong></div><button>×</button></header><blockquote>“这段选中的文章文字会保留在就地回答旁边。”</blockquote><div class="selection-assistant-answer"><p>这是一个和正文紧邻的流式回答卡片，长内容将在卡片内滚动。</p><pre class="ai-code-block" id="selection-card-code"><code>selection_answer_must_not_expand_the_reading_workspace_0123456789</code></pre></div></aside><aside class="reader-ai-panel" id="assistant-panel"><header><div><strong>AI 学习助手</strong><p>提问时才会发送文章摘录。</p></div><div class="assistant-header-actions"><button class="panel-icon-button">−</button><button class="panel-icon-button">×</button></div></header><div class="ai-messages"><div class="ai-message" id="assistant-markdown"><strong>AI</strong><div class="ai-message-content ai-markdown"><h2 class="ai-markdown-heading">推导摘要</h2><p class="ai-markdown-paragraph">这是一段 <strong>Markdown</strong> 回答。</p><ul class="ai-markdown-list"><li>列表项</li><li><code class="ai-inline-code">inline_code</code></li></ul><pre class="ai-code-block" id="assistant-code"><code>very_long_identifier_that_must_scroll_instead_of_overflowing_the_assistant_sidebar_0123456789</code></pre><div class="ai-table-wrap"><table><thead><tr><th>方法</th><th>复杂度</th></tr></thead><tbody><tr><td>线性</td><td>O(n)</td></tr></tbody></table></div></div></div></div><form class="ai-question"><label>向文章提问</label><textarea>这个公式表达什么？</textarea><button class="primary">发送问题</button></form></aside></div>
+      </div></article></div><div class="reader-selection-underlines" aria-hidden="true"><span id="selection-underline" style="left: 58vw; top: 302px; width: 124px"></span></div><section class="reader-selection-toolbar" id="selection-toolbar" style="left: 58vw; top: 308px"><button>翻译</button><button>解释</button><button>提问</button><button>×</button></section><aside class="selection-assistant-card" id="selection-card" data-placement="below" style="left: 56vw; top: 356px; width: min(330px,calc(100vw - 32px)); max-height: 250px"><header><div><p>解释所选文字</p><strong>本机 Codex</strong></div><button>×</button></header><blockquote>“${"这段选中的文章文字会保留在就地回答旁边。".repeat(7)}”</blockquote><div class="selection-assistant-answer"><div class="ai-message-content ai-markdown"><p class="ai-markdown-paragraph">这是一个和正文紧邻的流式回答卡片，长内容将在卡片内滚动。</p><pre class="ai-code-block" id="selection-card-code"><code>selection_answer_must_not_expand_the_reading_workspace_0123456789</code></pre></div></div></aside><aside class="reader-ai-panel" id="assistant-panel"><header><div><strong>AI 学习助手</strong><p>提问时才会发送文章摘录。</p></div><div class="assistant-header-actions"><button class="panel-icon-button">−</button><button class="panel-icon-button">×</button></div></header><div class="ai-messages"><div class="ai-message" id="assistant-markdown"><strong>AI</strong><div class="ai-message-content ai-markdown"><h2 class="ai-markdown-heading">推导摘要</h2><p class="ai-markdown-paragraph">这是一段 <strong>Markdown</strong> 回答。</p><ul class="ai-markdown-list"><li>列表项</li><li><code class="ai-inline-code">inline_code</code></li></ul><pre class="ai-code-block" id="assistant-code"><code>very_long_identifier_that_must_scroll_instead_of_overflowing_the_assistant_sidebar_0123456789</code></pre><div class="ai-table-wrap"><table><thead><tr><th>方法</th><th>复杂度</th></tr></thead><tbody><tr><td>线性</td><td>O(n)</td></tr></tbody></table></div>
+        ${'<p class="ai-markdown-paragraph">先计算每次读取的起始偏移，再逐块比较可以取得的数据长度。即使回答分成多段，也应当能在侧栏内读完。</p>'.repeat(12)}
+      </div></div></div><form class="ai-question"><label>向文章提问</label><textarea>这个公式表达什么？</textarea><button class="primary">发送问题</button></form></aside></div>
     </section></main><dialog class="modal-surface modal-backdrop" style="visibility:hidden" aria-hidden="true"><section class="dialog dialog--preview" id="preview-dialog"><header><h2>确认来源</h2><button>×</button></header><div class="preview-dialog__body" id="preview-dialog-body"><p class="dialog-intro"><strong class="preview-source-title">一个特别长的来源名称，用于验证预览弹窗不会因为名称而出现横向滚动</strong></p><div class="preview-list preview-list--source" role="list">${previewItems}</div></div><div class="dialog-actions dialog-actions--fixed" id="preview-dialog-actions"><button>取消</button><button class="primary">保存来源</button></div></section></dialog>${collectionScopeFixture}<dialog class="modal-surface reader-image-lightbox" id="image-lightbox"><section class="reader-image-lightbox__frame"><button class="reader-image-lightbox__close">×</button><img id="lightbox-image" src="${largeImage}" alt="large fixture preview" /></section></dialog><div style="position:fixed;visibility:hidden;pointer-events:none" aria-hidden="true"><div class="settings-actions" id="settings-control-fixture"><button>取消</button><button class="primary">保存设置</button><button class="danger">移除</button></div></div></body></html>`;
 }
 
@@ -198,14 +219,19 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         } : undefined;
       })(),
       entryMetadata: (() => {
-        const copy = document.querySelector('.entry-card.selected .entry-copy');
-        const summary = copy?.querySelector('.summary')?.getBoundingClientRect();
-        const attribution = copy?.querySelector('.entry-attribution');
-        const date = copy?.querySelector('.entry-date')?.getBoundingClientRect();
-        return Boolean(copy && summary && attribution && date
-          && attribution.scrollWidth > attribution.clientWidth
-          && date.top >= summary.bottom
-          && date.right <= copy.getBoundingClientRect().right + 1);
+        const card = document.querySelector('.entry-card.selected');
+        const main = card?.querySelector('.entry-main')?.getBoundingClientRect();
+        const summary = card?.querySelector('.summary')?.getBoundingClientRect();
+        const attribution = card?.querySelector('.entry-attribution');
+        const byline = card?.querySelector('.entry-source')?.getBoundingClientRect();
+        const date = card?.querySelector('.entry-date')?.getBoundingClientRect();
+        const source = attribution?.getBoundingClientRect();
+        const star = card?.querySelector('.entry-action-favorite')?.getBoundingClientRect();
+        return Boolean(main && summary && byline && attribution && source && date && star
+          && attribution.scrollWidth > attribution.clientWidth && attribution.clientWidth >= 40
+          && (source.right <= date.left || source.bottom <= date.top) && byline.top >= summary.bottom
+          && star.width === 34 && star.height === 34 && star.right <= main.right + 1
+          && date.right < star.left && Math.abs(byline.top + byline.height / 2 - star.top - star.height / 2) < 1);
       })(),
       timelineSearch: (() => {
         const timeline = document.querySelector('#entry-timeline');
@@ -244,8 +270,11 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         const workspaceRect = workspace?.getBoundingClientRect();
         const scrollRect = scroll?.getBoundingClientRect();
         const markdown = document.querySelector('#assistant-markdown')?.getBoundingClientRect();
+        const messages = panel?.querySelector('.ai-messages');
         const code = document.querySelector('#assistant-code');
-        return panelRect && workspaceRect && scrollRect && markdown ? { panel: { left: panelRect.left, right: panelRect.right, top: panelRect.top, bottom: panelRect.bottom }, workspace: { left: workspaceRect.left, right: workspaceRect.right, top: workspaceRect.top, bottom: workspaceRect.bottom }, scroll: { left: scrollRect.left, right: scrollRect.right }, markdown: { left: markdown.left, right: markdown.right }, code: code ? { scrollWidth: code.scrollWidth, clientWidth: code.clientWidth } : undefined } : undefined;
+        return panelRect && workspaceRect && scrollRect && markdown ? {
+          scrolls: messages && messages.scrollHeight > messages.clientHeight && messages.scrollWidth <= messages.clientWidth && getComputedStyle(messages).overflowY === 'auto',
+          panel: { left: panelRect.left, right: panelRect.right, top: panelRect.top, bottom: panelRect.bottom }, workspace: { left: workspaceRect.left, right: workspaceRect.right, top: workspaceRect.top, bottom: workspaceRect.bottom }, scroll: { left: scrollRect.left, right: scrollRect.right }, markdown: { left: markdown.left, right: markdown.right }, code: code ? { scrollWidth: code.scrollWidth, clientWidth: code.clientWidth } : undefined } : undefined;
       })(),
       toolbar: (() => {
         const toolbar = document.querySelector('.reader-toolbar')?.getBoundingClientRect();
@@ -292,6 +321,7 @@ async function auditViewport(window, viewport, mathJaxSvg) {
       })(),
       selectionAnswer: (() => {
         const root = document.querySelector('#selection-card');
+        const excerpt = root?.querySelector(':scope > blockquote');
         const answer = document.querySelector('.selection-assistant-answer');
         const code = document.querySelector('#selection-card-code');
         const underline = document.querySelector('#selection-underline');
@@ -300,6 +330,7 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         const underlineRect = underline?.getBoundingClientRect();
         return rootRect && answerRect && underlineRect ? {
           card: { left: rootRect.left, right: rootRect.right, top: rootRect.top, bottom: rootRect.bottom },
+          excerptScrollable: excerpt && excerpt.scrollHeight > excerpt.clientHeight && excerpt.clientHeight <= 3 * parseFloat(getComputedStyle(excerpt).lineHeight) + 1 && getComputedStyle(excerpt).overflowY === 'auto',
           answer: { left: answerRect.left, right: answerRect.right, top: answerRect.top, bottom: answerRect.bottom, scrollHeight: answer?.scrollHeight, clientHeight: answer?.clientHeight },
           code: code ? { scrollWidth: code.scrollWidth, clientWidth: code.clientWidth } : undefined,
           underline: { left: underlineRect.left, right: underlineRect.right, top: underlineRect.top, bottom: underlineRect.bottom }
@@ -402,7 +433,9 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         };
         return {
           primary: ['.ai-question .primary', '.dialog-actions .primary', '#settings-control-fixture .primary'].map(inspect),
-          reading: ['.library-filter', '.source-title', '.timeline h1', '.entry-card h2', '.summary', '.dialog h2', '.reader-ai-panel > header strong', '#assistant-markdown .ai-message-content'].map(inspect),
+          ui: ['.library-filter', '.source-title', '.timeline h1', '.summary', '.entry-date', '.dialog h2', '.reader-ai-panel > header strong', '.reader-version-tabs button'].map(inspect),
+          reading: ['.entry-card h2', '#assistant-markdown .ai-message-content', '#selection-card .ai-message-content'].map(inspect),
+          tabular: getComputedStyle(document.querySelector('.entry-date')).fontVariantNumeric,
           assistantCode: inspect('#assistant-markdown .ai-code-block'),
           article: inspect('.article-body'),
           inlineStrong: (() => { const style = getComputedStyle(document.querySelector('#assistant-markdown .ai-markdown-paragraph strong')); return { display: style.display, transform: style.textTransform, size: style.fontSize }; })()
@@ -421,7 +454,12 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         const assistantMessage = document.querySelector('.ai-message:not(.user)');
         return {
           accent: root.getPropertyValue('--accent').trim(),
-          selectionAccent: root.getPropertyValue('--selection-accent').trim(),
+          readDot: getComputedStyle(selectedEntry, '::before').backgroundColor,
+          unreadDot: getComputedStyle(plainEntry, '::before').backgroundColor,
+          idleTools: [titlebarButton, readerButton].every(button => {
+            const style = getComputedStyle(button);
+            return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.borderTopColor === 'rgba(0, 0, 0, 0)';
+          }),
           filterInk: selectedFilter.color,
           filterBackground: selectedFilter.backgroundColor,
           surfaces: ['.sidebar', '.timeline', '.reader-toolbar', '.dialog'].map(selector => getComputedStyle(document.querySelector(selector)).backgroundColor),
@@ -494,7 +532,7 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   if (!geometry.assistant || geometry.assistant.panel.left < geometry.assistant.workspace.left - 1 || geometry.assistant.panel.right > geometry.assistant.workspace.right + 1 || geometry.assistant.panel.top < geometry.assistant.workspace.top - 1 || geometry.assistant.panel.bottom > geometry.assistant.workspace.bottom + 1) {
     failures.push("AI 学习面板超出阅读器工作区");
   }
-  if (!geometry.assistant?.markdown || geometry.assistant.markdown.left < geometry.assistant.panel.left - 1 || geometry.assistant.markdown.right > geometry.assistant.panel.right + 1 || !geometry.assistant.code || geometry.assistant.code.scrollWidth <= geometry.assistant.code.clientWidth) {
+  if (!geometry.assistant?.scrolls || !geometry.assistant.markdown || geometry.assistant.markdown.left < geometry.assistant.panel.left - 1 || geometry.assistant.markdown.right > geometry.assistant.panel.right + 1 || !geometry.assistant.code || geometry.assistant.code.scrollWidth <= geometry.assistant.code.clientWidth) {
     failures.push("AI Markdown 回答在侧栏中没有受宽度约束或长代码没有独立滚动");
   }
   if (!geometry.toolbar || geometry.toolbar.controls.some((control) => control.left < geometry.toolbar.left - 1 || control.right > geometry.toolbar.right + 1)) {
@@ -518,7 +556,7 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   if (!geometry.selectionToolbar || !geometry.viewport || geometry.selectionToolbar.left < 0 || geometry.selectionToolbar.right > geometry.viewport.width || geometry.selectionToolbar.top < 0 || geometry.selectionToolbar.bottom > geometry.viewport.height || geometry.selectionToolbar.controls.some((control) => control.left < geometry.selectionToolbar.left - 1 || control.right > geometry.selectionToolbar.right + 1)) {
     failures.push("划词操作工具栏在当前窗口或字号下溢出");
   }
-  if (!geometry.selectionAnswer || !geometry.viewport || geometry.selectionAnswer.card.left < 0 || geometry.selectionAnswer.card.right > geometry.viewport.width || geometry.selectionAnswer.card.top < 0 || geometry.selectionAnswer.card.bottom > geometry.viewport.height || geometry.selectionAnswer.answer.left < geometry.selectionAnswer.card.left - 1 || geometry.selectionAnswer.answer.right > geometry.selectionAnswer.card.right + 1 || !geometry.selectionAnswer.code || geometry.selectionAnswer.code.scrollWidth <= geometry.selectionAnswer.code.clientWidth || geometry.selectionAnswer.underline.width <= 0 || !geometry.selectionToolbar || geometry.selectionAnswer.card.top < geometry.selectionToolbar.bottom - 1) {
+  if (!geometry.selectionAnswer?.excerptScrollable || !geometry.viewport || geometry.selectionAnswer.card.left < 0 || geometry.selectionAnswer.card.right > geometry.viewport.width || geometry.selectionAnswer.card.top < 0 || geometry.selectionAnswer.card.bottom > geometry.viewport.height || geometry.selectionAnswer.answer.left < geometry.selectionAnswer.card.left - 1 || geometry.selectionAnswer.answer.right > geometry.selectionAnswer.card.right + 1 || !geometry.selectionAnswer.code || geometry.selectionAnswer.code.scrollWidth <= geometry.selectionAnswer.code.clientWidth || geometry.selectionAnswer.underline.width <= 0 || !geometry.selectionToolbar || geometry.selectionAnswer.card.top < geometry.selectionToolbar.bottom - 1) {
     failures.push("划词就地回答卡片、下划线或长内容滚动异常");
   }
   if (!geometry.sidebars || geometry.sidebars.initialSidebarWidth < 183 || geometry.sidebars.initialSidebarWidth > 227 || geometry.sidebars.collapsedSidebarWidth > 1.25 || geometry.sidebars.collapsedReaderWidth < geometry.sidebars.initialReaderWidth + geometry.sidebars.initialSidebarWidth - 2 || geometry.sidebars.readerOnlySidebarWidth > 1.25 || geometry.sidebars.readerOnlyTimelineWidth > 1.25 || geometry.sidebars.readerOnlyReaderWidth < geometry.sidebars.initialReaderWidth + geometry.sidebars.initialSidebarWidth + geometry.sidebars.initialTimelineWidth - 2) {
@@ -535,21 +573,24 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   if (!geometry.sourceList || geometry.sourceList.rowHeight > 40 || geometry.sourceList.titleHeight > 21 || Math.abs(geometry.sourceList.icon.width - 18) > 1 || Math.abs(geometry.sourceList.folder.width - 13) > 1 || Math.abs(geometry.sourceList.sourceFontSize - geometry.sourceList.groupFontSize) > .1 || Math.abs(geometry.sourceList.libraryFontSize - geometry.sourceList.groupFontSize) > .1 || geometry.sourceList.libraryHeadingBottom > geometry.sourceList.libraryFilterTop + 1 || geometry.sourceList.sourceHeadingTop - geometry.sourceList.libraryNavBottom > 14) failures.push("来源列表的图标、字号层级或阅读分类间距异常");
   const theme = geometry.theme;
   const white = "rgb(255, 255, 255)";
-  if (!theme || theme.accent !== "#111" || theme.selectionAccent !== theme.accent || !theme.underline?.includes("0.0666667 0.0666667 0.0666667")
-    || !theme.cardShadow?.includes("rgba(0, 0, 0, 0.12)") || theme.selectedEntry !== "rgb(231, 231, 231)" || theme.selectedSource !== theme.selectedEntry
-    || theme.filterInk !== white || theme.filterBackground !== "rgb(17, 17, 17)"
+  if (!theme || theme.accent !== "#111" || theme.readDot !== "rgba(0, 0, 0, 0)" || theme.unreadDot !== "rgb(17, 17, 17)" || !theme.underline?.includes("0.0666667 0.0666667 0.0666667")
+    || !theme.cardShadow?.includes("rgba(0, 0, 0, 0.12)") || theme.selectedEntry !== "rgb(237, 237, 237)" || theme.selectedSource !== theme.selectedEntry
+    || theme.filterInk !== "rgb(17, 17, 17)" || theme.filterBackground !== "rgb(230, 230, 230)"
     || theme.surfaces.some((color, i) => color !== (i === 0 ? "rgb(250, 250, 250)" : white))) {
     failures.push("浅色界面、导航选中状态、划词状态或浮层层级未保持一致");
   }
-  if (!theme || theme.plainEntryRadius !== "0px" || theme.selectedEntryShadow !== "none" || theme.titlebarButtonRadius !== "4px" || theme.readerButtonRadius !== theme.titlebarButtonRadius || theme.assistantMessageBackground !== "rgba(0, 0, 0, 0)") {
+  if (!theme?.idleTools || theme.plainEntryRadius !== "0px" || theme.selectedEntryShadow !== "none" || theme.titlebarButtonRadius !== "4px" || theme.readerButtonRadius !== theme.titlebarButtonRadius || theme.assistantMessageBackground !== "rgba(0, 0, 0, 0)") {
     failures.push("文章目录、工具栏或 AI 回答的表面样式不一致");
   }
   const primaryControls = geometry.controls?.primary || [];
   if (primaryControls.length !== 3 || primaryControls.some((control) => !control || control.minHeight < 32)
     || ['font', 'size', 'weight', 'radius', 'background'].some((property) => new Set(primaryControls.map((control) => control?.[property])).size !== 1)
+    || geometry.controls.ui.some((text) => !text || text.font !== primaryControls[0].font)
+    || geometry.controls.tabular !== 'tabular-nums'
+    || geometry.controls.reading.slice(1).some((text) => text?.size !== '14.5px')
     || geometry.controls.reading.some((text) => !text || text.font !== geometry.controls.article?.font)
     || geometry.controls.assistantCode?.background !== type?.codeBackground
-    || primaryControls[0].radius !== theme?.titlebarButtonRadius || primaryControls[0].background !== theme?.filterBackground
+    || primaryControls[0].radius !== theme?.titlebarButtonRadius || primaryControls[0].background !== "rgb(17, 17, 17)"
     || geometry.controls.article?.font === primaryControls[0]?.font) failures.push("跨面板按钮与界面字体不统一，或正文字体角色丢失");
   if (geometry.controls?.inlineStrong?.display !== 'inline' || geometry.controls.inlineStrong.transform !== 'none') failures.push("AI 正文加粗被角色标签样式污染");
   const shouldDockAssistant = geometry.viewport && geometry.viewport.width >= 1380;

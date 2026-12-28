@@ -670,15 +670,16 @@ async function runChecks() {
     const style = selector => getComputedStyle(document.querySelector(selector));
     const selected = style('.settings-sidebar nav button.selected');
     return {
+      system: getComputedStyle(document.documentElement).fontFamily,
       title: style('.settings-content h1').fontFamily, navigation: selected.fontFamily,
       foreground: selected.color, background: selected.backgroundColor,
       page: style('.settings-content').backgroundColor, card: style('.settings-card').backgroundColor
     };
   })()`);
-  assert(settingsTheme.title === originalFont && settingsTheme.navigation === originalFont
-    && settingsTheme.foreground === "rgb(255, 255, 255)" && settingsTheme.background === "rgb(17, 17, 17)"
-    && settingsTheme.page === settingsTheme.foreground && settingsTheme.card === "rgb(250, 250, 250)",
-    "Settings should share the reader's heading typeface, navigation contrast and light surfaces.");
+  assert(settingsTheme.title === settingsTheme.system && settingsTheme.navigation === settingsTheme.system && settingsTheme.system !== originalFont
+    && settingsTheme.foreground === "rgb(17, 17, 17)" && settingsTheme.background === "rgb(230, 230, 230)"
+    && settingsTheme.page === "rgb(255, 255, 255)" && settingsTheme.card === "rgb(250, 250, 250)",
+    "Settings headings and navigation should use the system face, dark text and light surfaces.");
   await evaluate("window.originalPreferenceSetItem = Storage.prototype.setItem; Storage.prototype.setItem = function(key, value) { if (key === 'reading-hub.reader-preferences.v1') throw new DOMException('Synthetic storage failure', 'QuotaExceededError'); return window.originalPreferenceSetItem.call(this, key, value); }; document.querySelector('[aria-label=\"放大字号\"]').click()");
   await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   await evaluate("document.querySelector('[aria-label=\"返回阅读器\"]').click()");
@@ -847,8 +848,18 @@ async function runChecks() {
     assert(await evaluate("getComputedStyle(document.querySelector('.reader-rewritten .article-body')).fontFamily") === originalFont, "Rewritten prose must use the original reader font stack.");
     assert(await evaluate("document.querySelector('.reader-rewritten a[href=\"https://example.com/post\"]') && document.querySelector('.reader-rewritten a[href=\"https://example.com/a_(b)\"]') && document.querySelector('.reader-rewritten img').src.startsWith('blob:')"), "Links and proxied images must render correctly.");
     assert(await evaluate("document.querySelector('.reader-rewritten a[href=\"https://example.com/post\"]').textContent === '原文证据' && !document.querySelector('.ai-toggle').disabled"), "Rewrite must hide raw URL labels and enable AI.");
-    const toolbarButtons = await evaluate("[...document.querySelectorAll('.reader-toolbar-actions button')].map(button => ({ icon: Boolean(button.querySelector('svg')), width: button.getBoundingClientRect().width, height: button.getBoundingClientRect().height, radius: getComputedStyle(button).borderRadius, border: getComputedStyle(button).borderTopWidth, background: getComputedStyle(button).backgroundColor }))");
-    assert(toolbarButtons.every((button) => button.icon && button.width === 34 && button.height === 34 && button.radius === "4px" && Number.parseFloat(button.border) > 0 && button.background !== "rgba(0, 0, 0, 0)"), `Toolbar icons must share the shared light controls: ${JSON.stringify(toolbarButtons)}`);
+    const toolbarButtons = await evaluate(`[...document.querySelectorAll('.reader-toolbar-actions button')].map(button => {
+      const style = getComputedStyle(button);
+      const rect = button.getBoundingClientRect();
+      return {
+        icon: Boolean(button.querySelector('svg')), width: rect.width, height: rect.height, radius: style.borderRadius,
+        border: style.borderTopColor, background: style.backgroundColor, active: button.matches('[aria-pressed=true], :hover:not(:disabled)')
+      };
+    })`);
+    const transparent = "rgba(0, 0, 0, 0)";
+    assert(toolbarButtons.length > 0 && toolbarButtons.every((button) => button.icon && button.width === 34 && button.height === 34 && button.radius === "4px"
+      && (button.active ? button.background !== transparent : button.border === transparent && button.background === transparent)),
+      `Toolbar icons must keep their hit areas and show a surface only on interaction: ${JSON.stringify(toolbarButtons)}`);
     assert(await evaluate("(() => { const tag=document.querySelector('.reader-rewritten .tag');const base=tag?.parentElement.querySelector('.base');return tag?.textContent.includes('(7)') && tag.textContent.includes('(8)') && tag.getBoundingClientRect().left >= base.getBoundingClientRect().right; })()"), "Explicit equation tags must survive without overlapping the formula body.");
     assert(await evaluate("document.querySelector('.reader-rewritten ol')?.start===3 && document.querySelector('.reader-rewritten ol > li > ul > li')?.textContent==='内层' && document.querySelectorAll('.reader-rewritten tbody td').length===2 && document.querySelectorAll('.reader-rewritten blockquote p').length===2"), "Nested lists, table cells and multi-paragraph quotes must survive the unified grammar.");
     await evaluate("document.fonts.ready.then(()=>new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))");
@@ -1321,9 +1332,60 @@ async function runChecks() {
   await waitFor(window, "document.querySelectorAll('.entry-card').length === 3");
   await evaluate("document.querySelector('[aria-label=\"在应用内阅读：Readable fixture\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.reader-article'))");
-  for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
+  for (const [width, height, scale] of [[860, 650, 1], [1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
     await setViewport(width, height, scale);
-    assert(await evaluate("(() => { const tokens = getComputedStyle(document.documentElement); const cards = [...document.querySelectorAll('.entry-card')]; return cards.every(card => { const secondary = [...card.querySelectorAll('.entry-action-secondary')]; if (!card.classList.contains('selected') && secondary.some(button => getComputedStyle(button).display !== 'none')) return false; card.querySelector('.entry-main').focus(); if (secondary.some(button => getComputedStyle(button).display === 'none')) return false; return [...card.querySelectorAll('.entry-actions button')].every(button => { const style = getComputedStyle(button); const rect = button.getBoundingClientRect(); const bounds = card.getBoundingClientRect(); return style.fontSize === tokens.getPropertyValue('--control-font-size').trim() && style.fontWeight === '600' && style.minHeight === tokens.getPropertyValue('--control-height').trim() && style.borderRadius === tokens.getPropertyValue('--action-radius').trim() && rect.width >= 32 && rect.left >= bounds.left && rect.right <= bounds.right && rect.bottom <= bounds.bottom; }); }); })()"), "Card actions must share control typography and reveal secondary actions on keyboard focus within each card.");
+    if (width <= 1024) {
+      // Moving from a revealed toolbar to the next star must never target a different action.
+      const [from, to] = await evaluate(`(() => {
+        document.activeElement?.blur();
+        const cards = [...document.querySelectorAll('.entry-card')];
+        const i = cards.findIndex(card => !card.matches('.selected'));
+        cards[i].scrollIntoView({ block: 'start' });
+        return cards.slice(i, i + 2).map((card, offset) => {
+          const r = card.querySelector('.entry-action-favorite').getBoundingClientRect();
+          return { index: i + offset, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        });
+      })()`);
+      assert(from && to, "The hover fixture requires two adjacent cards.");
+      for (const { index, x, y } of [from, to]) {
+        window.webContents.sendInputEvent({ type: "mouseMove", x, y });
+        await waitFor(window, `getComputedStyle(document.querySelectorAll('.entry-card')[${index}].querySelector('.entry-actions')).visibility === 'visible'`);
+        assert(await evaluate(`document.elementFromPoint(${x},${y})?.closest('button') === document.querySelectorAll('.entry-card')[${index}].querySelector('.entry-action-favorite')`),
+          "Revealing actions must not displace a favorite hit target.");
+      }
+      window.webContents.sendInputEvent({ type: "mouseMove", x: 1, y: 1 });
+      await waitFor(window, "!document.querySelector('.entry-card:hover')");
+    }
+    assert(await evaluate(`(() => {
+      const tokens = getComputedStyle(document.documentElement);
+      const cards = [...document.querySelectorAll('.entry-card')];
+      return cards.length > 0 && cards.every(card => {
+        const secondary = [...card.querySelectorAll('.entry-action-secondary')];
+        const favorite = card.querySelector('.entry-action-favorite');
+        const date = card.querySelector('.entry-date');
+        const starFits = () => {
+          const star = favorite.getBoundingClientRect();
+          const bounds = card.getBoundingClientRect();
+          const byline = card.querySelector('.entry-source').getBoundingClientRect();
+          return star.width === 34 && star.height === 34 && star.right <= bounds.right && star.left > date.getBoundingClientRect().right
+            && Math.abs(star.top + star.height / 2 - byline.top - byline.height / 2) < 1;
+        };
+        if (!starFits() || secondary.length !== 3) return false;
+        if (!card.matches('.selected, :hover, :focus-within') && secondary.some(button => getComputedStyle(button).visibility !== 'hidden')) return false;
+        const initialHeight = card.getBoundingClientRect().height;
+        card.querySelector('.entry-main').focus();
+        return starFits() && card.getBoundingClientRect().height === initialHeight && secondary.every(button => {
+          const style = getComputedStyle(button);
+          const rect = button.getBoundingClientRect();
+          const bounds = card.getBoundingClientRect();
+          return style.visibility === 'visible' && style.fontSize === tokens.getPropertyValue('--control-font-size').trim()
+            && style.fontWeight === '600' && style.minHeight === tokens.getPropertyValue('--control-height').trim()
+            && style.borderRadius === tokens.getPropertyValue('--action-radius').trim()
+            && rect.width >= 34 && rect.height === 34 && rect.left >= bounds.left && rect.right <= bounds.right && rect.bottom <= bounds.bottom
+            && (rect.top >= favorite.getBoundingClientRect().bottom || rect.right <= favorite.getBoundingClientRect().left);
+        });
+      });
+    })()`), "Card favorites must stay next to the date and secondary actions must be accessible on keyboard focus.");
     await writeFile(path.join(tmpdir(), `reading-hub-card-actions-${width}.png`), (await window.capturePage()).toPNG());
   }
   pauseFavorite = true;

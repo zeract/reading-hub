@@ -64,7 +64,7 @@ it.each([
   let reject!: (error: Error) => void;
   vi.mocked(field === "read" ? window.reader.markRead : window.reader.markFavorite)
     .mockReturnValueOnce(new Promise<never>((_resolve, fail) => { reject = fail; }));
-  await click(field === "read" ? ".entry-actions button:nth-child(2)" : '.entry-actions [aria-label="收藏"]');
+  await click(field === "read" ? ".entry-actions button:nth-child(2)" : '.entry-card > [aria-label="收藏"]');
   await click(".delete-entry");
   const notice = container.querySelector(".notice-message")!.textContent;
   if (dismissed) await click('[aria-label="关闭通知"]');
@@ -78,12 +78,12 @@ it.each([
 
 it("reports a current mutation failure and lets a later retry report its own failure", async () => {
   vi.mocked(window.reader.markFavorite).mockRejectedValueOnce(new Error("First failure"));
-  await click('.entry-actions [aria-label="收藏"]');
+  await click('.entry-card > [aria-label="收藏"]');
   expect(container.querySelector(".notice-message")?.textContent).toBe("First failure");
   vi.mocked(window.reader.markFavorite).mockRejectedValueOnce(new Error("Retry failure"));
-  await click('.entry-actions [aria-label="收藏"]');
+  await click('.entry-card > [aria-label="收藏"]');
   expect(container.querySelector(".notice-message")?.textContent).toBe("Retry failure");
-  expect(container.querySelector<HTMLButtonElement>('.entry-actions [aria-label="收藏"]')!.disabled).toBe(false);
+  expect(container.querySelector<HTMLButtonElement>('.entry-card > [aria-label="收藏"]')!.disabled).toBe(false);
 });
 
 it("keeps the article open and preserves focus on a surviving row when its neighbour leaves unread", async () => {
