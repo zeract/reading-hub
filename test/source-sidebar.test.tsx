@@ -15,7 +15,7 @@ beforeEach(() => {
   Object.defineProperty(window, "reader", { configurable: true, value: { loadSourceIcon: vi.fn(async () => undefined) } });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   props = { sources, groups: groupSources(sources), libraryView: "all", libraryCounts: { unread: 2, favorite: 1, today: 0, newArrivals: 0 }, countsStale: false,
-    collapsedGroups: {}, onSelectLibrary: vi.fn(), onSelectSource: vi.fn(), onToggleGroup: vi.fn(), onEditSource: vi.fn(), onOpenSettings: vi.fn() };
+    collapsedGroups: {}, onSelectLibrary: vi.fn(), onSelectSource: vi.fn(), onToggleGroup: vi.fn(), onEditSource: vi.fn(), onOpenSettings: vi.fn(), onQuickPreview: vi.fn() };
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 async function render(update: Partial<typeof props> = {}) { await act(async () => root.render(<SourceSidebar {...props} {...update} />)); }

@@ -27,6 +27,7 @@ import { ReaderPreferenceStatus, useReaderPreferences } from "./reader-preferenc
 import { useReaderRequest } from "./use-reader-request";
 import { useReaderImages } from "./use-reader-images";
 import { useReadingProgress } from "./use-reading-progress";
+import { useReaderReferences } from "./use-reader-references";
 import { normaliseSelectedArticleText, selectedTextLabel, selectionActionQuestion, selectionContext, selectionOverlay, type SelectionOverlay, type SelectionRect } from "./selection-actions";
 
 type AssistantPanelState = "closed" | "minimized" | "open";
@@ -128,10 +129,11 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   const [languageSwitchError, setLanguageSwitchError] = useState<string>();
   const articleBodyElement = useRef<HTMLDivElement>(null);
   useReaderVideos(entry.id, visibleArticle, articleBodyElement);
-  useReadingProgress(articleBodyElement, entry, !browsing && !rewriteVisible && !loading ? article : undefined,
+  const visit = useReadingProgress(articleBodyElement, entry, !browsing && !rewriteVisible && !loading ? article : undefined,
     rewriteVisible ? rewriteResult : undefined, onPositionRestored);
   const readerWorkspaceElement = useRef<HTMLDivElement>(null);
   const { documentId, loadImage: loadReaderImage } = useReaderImages(entry.id, visibleArticle, readerWorkspaceElement);
+  const references = useReaderReferences(articleBodyElement, visit, documentId);
   const beginArticleRequest = useReaderRequest(entry.id);
   const renderedEntryId = useRef(entry.id);
   const loadedEntryId = useRef<string | undefined>(undefined);
@@ -140,7 +142,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   const checkingOriginal = checking || opening;
   // A user interacting with the excerpt keeps it. Never swap underneath
   // a selection, preview, language change or conversation.
-  const readingLocal = Boolean(textSelection || imagePreview || languageSwitching || assistantState !== "closed");
+  const readingLocal = Boolean(textSelection || imagePreview || languageSwitching || assistantState !== "closed" || references.active);
   useEffect(() => { if (readingLocal) setOriginalPage(undefined); }, [readingLocal]);
   const autoReadEntryId = useRef<string | undefined>(undefined);
 
@@ -198,7 +200,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     if (!consumeOpen?.(entry.id) || document.hidden || document.querySelector("dialog[open]")) return;
     const excerpt = article.contentMode === "feed_excerpt" && article.savedAt !== undefined;
     const summary = article.contentMode === "feed_summary" && article.canBrowseOriginal;
-    if (browsing || rewriteVisible || assistantState !== "closed" || textSelection || imagePreview || (!excerpt && !summary)) return;
+    if (browsing || rewriteVisible || readingLocal || (!excerpt && !summary)) return;
     const openOriginal = Boolean(article.canBrowseOriginal);
     const request = beginArticleRequest();
     setChecking(true);
@@ -218,7 +220,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
       request.finish();
     });
     return () => { request.cancel(); setChecking(false); };
-  }, [article, entry.id, consumeOpen, beginArticleRequest, browsing, rewriteVisible, assistantState, textSelection, imagePreview]);
+  }, [article, entry.id, consumeOpen, beginArticleRequest, browsing, rewriteVisible, readingLocal]);
 
   // Only a successfully committed article counts as reading. Failed extraction
   // or merely launching a restricted original window leaves the card unread.
@@ -293,6 +295,11 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
       previewImage(image);
       return;
     }
+    if (references.activate(target)) {
+      event.preventDefault();
+      setTextSelection(undefined);
+      return;
+    }
     const link = target instanceof Element ? target.closest("a[href]") as HTMLAnchorElement | null : null;
     if (!link) return;
     event.preventDefault();
@@ -305,9 +312,12 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     const image = target instanceof HTMLImageElement
       ? target
       : target instanceof Element ? target.closest("img[data-reader-zoomable='true']") : null;
-    if (!(image instanceof HTMLImageElement)) return;
-    event.preventDefault();
-    previewImage(image);
+    if (image instanceof HTMLImageElement) {
+      event.preventDefault();
+      previewImage(image);
+    } else if (target instanceof Element && target.closest("[data-reader-ref]")) {
+      handleContentClick(event);
+    }
   }
   function captureArticleSelection() {
     const root = rewriteVisible ? readerWorkspaceElement.current?.querySelector(".reader-rewritten .article-body") : articleBodyElement.current;
@@ -458,7 +468,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
           setOriginalPage(undefined);
           setArticle(readerPresentation(original));
         }}/>}
-      <div className="reader-scroll" hidden={browsing} onScroll={textSelection ? event => {
+      <div className="reader-scroll" hidden={browsing} {...references.events} onScroll={textSelection ? event => {
         if (event.currentTarget.scrollTop !== selectionAnchor.current?.scrollTop) clearTextSelection();
       } : undefined}>
         {!rewriteVisible && loading && <div className="reader-loading" role="status"><span className="loading-mark" /><p>正在准备适合阅读的正文…</p></div>}
@@ -483,6 +493,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
           </div>
         </article>}
       </div>
+      {references.controls}
       {textSelection && <div className="reader-selection-underlines" aria-hidden="true">{textSelection.overlay.underlines.map((underline, index) => <span key={`${underline.left}-${underline.top}-${index}`} style={{ left: underline.left, top: underline.top, width: underline.width }} />)}</div>}
       {textSelection && <section className="reader-selection-toolbar" role="toolbar" aria-label="所选文字操作" style={{ left: textSelection.overlay.toolbarLeft, top: textSelection.overlay.toolbarTop }}>
         {!textSelection.asking ? <>

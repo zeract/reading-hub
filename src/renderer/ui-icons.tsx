@@ -27,7 +27,7 @@ export function AppIcon({ name }: { name: AppIconName }) {
   }
 }
 
-export function SourceIcon({ source }: { source: Source }) {
+export function SourceIcon({ source, localOnly = false }: { source: Source; localOnly?: boolean }) {
   const kind = sourceIconKind(source);
   const initial = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(source.title.trim())[Symbol.iterator]().next().value?.segment || "?";
   const [favicon, setFavicon] = useState<string>();
@@ -35,11 +35,12 @@ export function SourceIcon({ source }: { source: Source }) {
   useEffect(() => {
     let disposed = false;
     setFavicon(undefined);
+    if (localOnly) return;
     void window.reader.loadSourceIcon(source.id).then((icon) => {
       if (!disposed) setFavicon(icon);
     }).catch(() => undefined);
     return () => { disposed = true; };
-  }, [source.id, source.url, source.kind, source.iconUrl, source.config?.sourceProvider, source.config?.rsshubPlatform]);
+  }, [localOnly, source.id, source.url, source.kind, source.iconUrl, source.config?.sourceProvider, source.config?.rsshubPlatform]);
 
   return <span className={`source-icon source-icon--${kind}${favicon ? " source-icon--favicon" : ""}`} aria-hidden="true">
     {favicon ? <img key={favicon} src={favicon} alt="" onError={() => {

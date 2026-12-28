@@ -524,7 +524,7 @@ type PreparedFormula = {
 };
 type FormulaRenderPlan = {
   formulas: PreparedFormula[];
-  equations: EquationIndex;
+  equations: EquationIndex & { targets: Map<string, number | null> };
 };
 
 function createFormulaRenderPlan(
@@ -723,6 +723,19 @@ function installFormulaOutput(
   const rendered = new Set<number>();
   const fallback = new Set<number>();
   const dropped = new Set<number>();
+  const referenceTags = new Map<number, { key: string; tag: string }>();
+  const referenced = new Set<number>();
+  for (const { record } of plan.formulas) {
+    // Only a complete reference has a single actionable destination. Never
+    // turn an expression containing several references into one large link.
+    const label = /^\\(?:eqref|ref)\{([^{}]+)\}$/.exec(record.tex)?.[1];
+    if (!label) continue;
+    const target = plan.equations.targets.get(label);
+    const tag = plan.equations.labels.get(label);
+    if (target == null || !tag) continue;
+    referenceTags.set(record.id, { key: "t" + (target + 1), tag });
+    referenced.add(target);
+  }
 
   for (const item of plan.formulas) {
     const anchors = root.find(formulas.anchorSelector(item.record.id)).toArray();
@@ -744,6 +757,11 @@ function installFormulaOutput(
     markup.find("mjx-container").addBack("mjx-container").first()
       .attr("data-reader-tex", item.record.tex)
       .attr("data-reader-math-display", String(item.record.displayMode));
+    if (referenced.has(item.record.id)) markup.first().attr("data-reader-target", "t" + (item.record.id + 1));
+    const ref = referenceTags.get(item.record.id);
+    if (ref && !$(anchors[0]).parents("a,[data-reader-ref]").length) {
+      markup.first().attr({ "data-reader-ref": ref.key, role: "link", tabindex: "0", "aria-label": "公式 " + ref.tag.slice(0, 100) });
+    }
     $(anchors[0]).replaceWith(markup);
   }
 
@@ -769,13 +787,15 @@ export function needsMathJaxFallback(value: SanitizedContent | ReaderArticle): b
   return (value.formulaDiagnostics?.fallback ?? 0) > 0;
 }
 
-function collectEquationMetadata(records: FormulaRecord[]): EquationIndex {
+function collectEquationMetadata(records: FormulaRecord[]): FormulaRenderPlan["equations"] {
   const labels = new Map<string, string>();
   const byToken = new Map<string, EquationMetadata>();
+  const targets = new Map<string, number | null>();
   let generated = 0;
   for (const record of records) {
     if (!record.displayMode) continue;
     const recordLabels = findTeXCommandGroups(record.tex, "label").map((group) => group.content.trim()).filter(Boolean);
+    for (const label of recordLabels) targets.set(label, targets.has(label) ? null : record.id);
     const explicitTags = findTeXCommandGroups(record.tex, "tag").map((group) => group.content.trim()).filter(Boolean);
     const nativeTags = explicitTags.length > 0 || recordLabels.length > 1 || (isMultiRowDisplayEnvironment(record.tex) && recordLabels.length > 0);
     // A label map is a document semantic index, not a renderer side effect.
@@ -796,7 +816,7 @@ function collectEquationMetadata(records: FormulaRecord[]): EquationIndex {
     const metadata = { label: label || undefined, tag, nativeTags };
     byToken.set(record.token, metadata);
   }
-  return { labels, byToken };
+  return { labels, byToken, targets };
 }
 
 function isMultiRowDisplayEnvironment(tex: string): boolean {

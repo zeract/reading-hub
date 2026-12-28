@@ -14,6 +14,8 @@ export function documentUrl(value:string):boolean {
  try{const u=assertPublicUrl(value);return ['https:','http:'].includes(u.protocol) && !u.username && !u.password;}catch{return /^#[\w:.-]+$/.test(value);}
 }
 export function safeDocumentAttribute(name:string,value:string):boolean {
+ if(name==='data-reader-target'||name==='data-reader-ref')return /^[rt][1-9]\d{0,5}$/.test(value);
+ if(name==='data-reader-note'||name==='data-reader-backref')return value==='true';
  if(!attrs.has(name) || value.length>200000)return false;
  if(name==='src')return /^https?:\/\//.test(value) && documentUrl(value);
  if(name==='href')return documentUrl(value);

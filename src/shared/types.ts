@@ -178,6 +178,7 @@ export interface EntryListQuery {
   publishedOnly?: boolean;
   /** First collected in range; initial subscription imports also require publication in range. */
   collectedToday?: boolean;
+  todayAttention?: import("./today").TodayAttention;
   collection?: "current" | "history";
   sort?: "published" | "collected";
   sourceId?: string;
@@ -225,6 +226,7 @@ export interface EntryPageQuery extends Omit<EntryListQuery, "limit"> {
 export interface TodayGroup {
   sourceId: string;
   total: number;
+  priority?: boolean;
   nextCursor?: EntryPageCursor;
 }
 
@@ -232,6 +234,8 @@ export interface TodayGroup {
 export interface EntryPage {
   entries: Entry[];
   todayGroups?: TodayGroup[];
+  /** Exact projected count when the daily view excludes some sources. */
+  todayTotal?: number;
   nextCursor?: EntryPageCursor;
 }
 

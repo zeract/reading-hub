@@ -818,6 +818,13 @@ export class ReadingDatabase {
     const filter = this.entryFilter(query);
     if (!filter) return { entries: [] };
     const { conditions, parameters } = filter;
+    const omitted = query.todayAttention?.occasional;
+    if (query.todayGroup && omitted?.length) {
+      // Restrict before ranking and pagination. Keep the query plan independent
+      // of the number of choices and stay below SQLite's bound variable limit.
+      conditions.push("entries.source_id NOT IN (SELECT value FROM json_each(?))");
+      parameters.push(JSON.stringify(omitted));
+    }
     if (query.todayGroup === "preview") return this.todayPreview(query, conditions, parameters);
     if (query.todayGroup) {
       // Shared entries are attributed to their displayed primary source once.
@@ -854,10 +861,18 @@ export class ReadingDatabase {
    * previews. A page ends on a source boundary. Its cursor is the last
    * group's newest entry, independent of that group's overflow cursor. */
   private todayPreview(query: EntryPageQuery, conditions: string[], parameters: Array<string | number>): EntryPage {
-    const limit = Math.max(1, Math.floor(boundedPageSize(query.pageSize) / TODAY_PREVIEW_SIZE));
+    const capacity = boundedPageSize(query.pageSize);
+    const limit = Math.max(1, Math.floor(capacity / TODAY_PREVIEW_SIZE));
     const after = query.cursor && afterEntryCursor(query.cursor);
+    const projected = Boolean(query.todayAttention);
+    const priority = new Set(query.todayAttention?.priority);
+    // If the entire visible day fits, include priority articles immediately.
+    // Larger days retain the same bounded preview and continuation cursors.
+    const includePriority = priority.size
+      ? "OR (ranked.visible_total <= ? AND ranked.source_id IN (SELECT value FROM json_each(?)))" : "";
     const rows = this.db.prepare(`WITH ranked AS (
       SELECT id, source_id, timeline_group, timeline_published, timeline_observed, created_at,
+        ${projected ? "COUNT(*) OVER () AS visible_total," : ""}
         ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY ${ENTRY_ORDER_BY}) AS ordinal,
         COUNT(*) OVER (PARTITION BY source_id) AS total
       FROM entries WHERE ${conditions.join(" AND ")}
@@ -866,29 +881,31 @@ export class ReadingDatabase {
       FROM ranked entries WHERE ordinal = 1 ${after ? "AND " + after.sql : ""}
       ORDER BY ${ENTRY_ORDER_BY} LIMIT ?
     )
-    SELECT entries.*, ranked.ordinal, ranked.total, heads.position
+    SELECT entries.*, ranked.ordinal, ranked.total, heads.position ${projected ? ", ranked.visible_total" : ""}
     FROM heads JOIN ranked USING(source_id) JOIN entries ON entries.id = ranked.id
-    WHERE ranked.ordinal <= ? ORDER BY heads.position, ranked.ordinal`)
-      .all(...parameters, ...(after?.parameters ?? []), limit + 1, TODAY_PREVIEW_SIZE) as Array<EntryRow & {
-        total: number; ordinal: number; position: number;
+    WHERE ranked.ordinal <= ? ${includePriority} ORDER BY heads.position, ranked.ordinal`)
+      .all(...parameters, ...(after?.parameters ?? []), limit + 1, TODAY_PREVIEW_SIZE,
+        ...(priority.size ? [capacity, JSON.stringify(query.todayAttention!.priority)] : [])) as Array<EntryRow & {
+        total: number; ordinal: number; position: number; visible_total?: number;
       }>;
     const entries: Entry[] = [];
     const todayGroups: NonNullable<EntryPage["todayGroups"]> = [];
     let head: Entry | undefined;
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       if (row.position > limit) break;
       const entry = entryFromRow(row);
       entries.push(entry);
       if (row.ordinal === 1) {
         head = entry;
-        todayGroups.push({ sourceId: entry.sourceId, total: row.total });
+        todayGroups.push({ sourceId: entry.sourceId, total: row.total, ...(priority.has(entry.sourceId) ? { priority: true } : {}) });
       }
-      if (row.ordinal === TODAY_PREVIEW_SIZE && row.total > row.ordinal) {
+      if (row.total > row.ordinal && rows[index + 1]?.source_id !== row.source_id) {
         todayGroups[todayGroups.length - 1].nextCursor = entryPageCursor(entry);
       }
     }
     return {
       entries: this.withOrigins(entries), todayGroups,
+      ...(projected ? { todayTotal: rows[0]?.visible_total ?? 0 } : {}),
       ...(head && rows.at(-1)!.position > limit ? { nextCursor: entryPageCursor(head) } : {})
     };
   }

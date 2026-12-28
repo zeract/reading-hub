@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLibraryData } from "../src/renderer/use-library-data";
+import { saveSourceAttention } from "../src/renderer/source-attention";
 import type { Entry, EntryPage, EntryPageQuery } from "../src/shared/types";
 
 let library: ReturnType<typeof useLibraryData>;
@@ -428,7 +429,9 @@ describe("Today source continuations", () => {
     const other = { ...records[0], sourceId: "other", id: "other" };
     listPage.mockImplementation(async (query: EntryPageQuery) => {
       if (query.todayGroup === "preview") {
+        if (query.todayAttention?.occasional.includes("source")) return { ...parts("other", [other]), todayTotal: 1 };
         const first = parts("source", records);
+        if (query.todayAttention?.priority.includes("source")) first.todayGroups![0].priority = true;
         const second = parts("other", [other]);
         return { entries: [...first.entries, other], todayGroups: [...first.todayGroups!, ...second.todayGroups!] };
       }
@@ -444,6 +447,57 @@ describe("Today source continuations", () => {
     vi.mocked(window.reader.getLibraryCounts).mockImplementation(async () => ({ unread: 0, favorite: 0, today: records.length + 1 }));
     await act(async () => library.reload());
   }
+
+  it("streams priority groups in bounded pages, resets a changed projection, and keeps search and unread independent", async () => {
+    try {
+      await grouped();
+      saveSourceAttention("source", "priority");
+      listPage.mockClear();
+      await act(async () => library.reload());
+      expect(library.entries).toHaveLength(206);
+      expect(listPage.mock.calls.map(([query]) => query.cursor?.id)).toEqual([undefined, "4", "104"]);
+      expect(library.today!.groups.get("source")).toMatchObject({ priority: true, hasMore: false });
+      await act(async () => library.today!.toggle("source"));
+      expect(library.entries).toHaveLength(206);
+      saveSourceAttention("source", "occasional");
+      await act(async () => library.reload());
+      expect(library.entries.map(e => e.id)).toEqual(["other"]);
+      expect(library.today!.total).toBe(1);
+      await act(async () => library.setEntrySearch("34"));
+      expect(library.entries[0].id).toBe("34");
+      expect(listPage.mock.lastCall![0].todayAttention).toBeUndefined();
+      await act(async () => library.selectLibrary("unread"));
+      expect(listPage.mock.lastCall![0].todayAttention).toBeUndefined();
+      saveSourceAttention("source", "normal");
+      await act(async () => library.selectLibrary("today"));
+      expect(library.entries).toHaveLength(6);
+    } finally { localStorage.clear(); }
+  });
+
+  it.each([0, 1])("stops on a failed priority continuation after %i pages, even across a refresh", async pages => {
+    try {
+      await grouped();
+      saveSourceAttention("source", "priority");
+      const read = listPage.getMockImplementation()!;
+      listPage.mockClear();
+      for (let i = 0; i <= pages; i++) listPage.mockImplementationOnce(read);
+      listPage.mockRejectedValueOnce(new Error("disk busy"));
+      await act(async () => library.reload());
+      expect(library.today!.groups.get("source")?.error).toBe("disk busy");
+      expect(listPage).toHaveBeenCalledTimes(pages + 2);
+      expect(library.entries).toHaveLength(6 + pages * 100);
+      listPage.mockClear();
+      records = records.slice(1); // The new preview and all subsequent cursors shifted.
+      await act(async () => library.reload());
+      expect(library.today!.groups.get("source")?.error).toBe("disk busy");
+      expect(listPage).toHaveBeenCalledTimes(1 + pages);
+      expect(library.entries).toHaveLength(6 + pages * 100);
+      await act(async () => library.today!.loadMore("source"));
+      expect(listPage.mock.calls[1 + pages][0].cursor.id).toBe(String(5 + 100 * pages));
+      expect(library.entries).toHaveLength(205);
+      expect(library.today!.groups.get("source")?.error).toBeUndefined();
+    } finally { localStorage.clear(); }
+  });
 
   it("rebuilds just the expanded depth against a fresh preview, preserves marks, and releases overflow on collapse", async () => {
     await grouped();

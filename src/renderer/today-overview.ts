@@ -5,7 +5,7 @@ import { errorMessage } from "./errors";
 
 export interface TodayOverview {
   total: number;
-  groups: Map<string, { total: number; expanded: boolean; hasMore: boolean; loading: boolean; error?: string }>;
+  groups: Map<string, { total: number; priority?: boolean; expanded: boolean; hasMore: boolean; loading: boolean; error?: string }>;
   toggle(sourceId: string): void;
   loadMore(sourceId: string): void;
   selectSource(sourceId: string): void;
@@ -16,9 +16,9 @@ export type LibraryPage = EntryPage & { expanded?: Map<string, Expansion> };
 
 export function overviewGroups(page: LibraryPage): TodayOverview["groups"] {
   const result: TodayOverview["groups"] = new Map();
-  for (const { sourceId, total } of page.todayGroups ?? []) {
+  for (const { sourceId, total, priority } of page.todayGroups ?? []) {
     const state = page.expanded?.get(sourceId);
-    result.set(sourceId, { total, expanded: !!state, hasMore: !!state?.cursor, loading: !!state?.loading, error: state?.error });
+    result.set(sourceId, { total, priority, expanded: !!state, hasMore: !!state?.cursor, loading: !!state?.loading, error: state?.error });
   }
   return result;
 }
@@ -45,7 +45,7 @@ export async function changeTodayGroup(
 ): Promise<void> {
   const page = read();
   const group = page.todayGroups?.find(item => item.sourceId === sourceId);
-  if (!group?.nextCursor) return;
+  if (!group?.nextCursor || (toggle && group.priority)) return;
   const current = page.expanded?.get(sourceId);
   if (toggle && current) return accept(collapse(page, sourceId));
   const cursor = current ? current.cursor : group.nextCursor;
@@ -79,11 +79,18 @@ export async function restoreTodayGroups(
   const expanded = previous().expanded;
   if (!expanded?.size) return next;
   for (const [id, state] of expanded) {
-    const pages = Math.max(1, state.pages + Number(Boolean(state.loading)));
+    // Library notifications may refresh successful pages, but must not act
+    // as an explicit retry for an automatically expanded source.
+    const paused = state.error && preview.todayGroups.find(group => group.sourceId === id && group.priority)?.nextCursor;
+    const pages = paused ? state.pages : Math.max(1, state.pages + Number(Boolean(state.loading)));
     for (let i = 0; i < pages && isCurrent(); i++) {
       await changeTodayGroup(query, id, false, () => next, page => { next = page; });
       const loaded = next.expanded?.get(id);
       if (!loaded?.cursor || loaded.error) break;
+    }
+    if (paused) {
+      const loaded = next.expanded?.get(id) ?? { pages: 0, cursor: paused };
+      if (loaded.cursor && !loaded.error) next = updateExpansion(next, id, { ...loaded, error: state.error });
     }
   }
   if (!isCurrent()) return;

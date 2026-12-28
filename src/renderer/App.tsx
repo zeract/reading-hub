@@ -10,6 +10,7 @@ import { SettingsView } from "./settings-view";
 import { AddSourceDialog, CalibrationDialog, PreviewDialog, SourceSettingsDialog } from "./source-dialogs";
 import { AppIcon } from "./ui-icons";
 import { useLibraryData } from "./use-library-data";
+import { saveSourceAttention } from "./source-attention";
 import { useAsyncActivity } from "./use-async-activity";
 import { useLibraryNotice } from "./use-library-notice";
 import { useEntryMutations, type EntryMutationField } from "./use-entry-mutations";
@@ -60,7 +61,7 @@ function AppShell() {
   const { notice, show: setNotice, updateIfCurrent: updateNotice, begin: beginNotice, capture: captureNotice } = useLibraryNotice();
   const undoEntry = notice?.undoEntry;
   const { busy, track } = useAsyncActivity();
-  const [addSourceSession, setAddSourceSession] = useState<string>();
+  const [addSourceSession, setAddSourceSession] = useState<{ token: string; initialUrl?: string }>();
   const [sourceDialog, setSourceDialog] = useState<SourceDialogSession>();
   const [collapsedSourceGroups, setCollapsedSourceGroups] = useState<Record<string, boolean>>({});
   const [readingEntry, setReadingEntry] = useState<Entry>();
@@ -105,10 +106,10 @@ function AppShell() {
   }, [setNotice]);
 
   const closeAddSource = useCallback((session: string) => {
-    setAddSourceSession((current) => current === session ? undefined : current);
+    setAddSourceSession((current) => current?.token === session ? undefined : current);
   }, []);
 
-  const openAddSource = useCallback(() => setAddSourceSession(crypto.randomUUID()), []);
+  const openAddSource = useCallback(() => setAddSourceSession({ token: crypto.randomUUID() }), []);
 
   const finishSourceAddition = useCallback(async (session: string, message: string) => {
     closeAddSource(session);
@@ -197,6 +198,9 @@ function AppShell() {
       setNotice(errorMessage(error));
       throw error;
     }
+    // The committed deletion stands even if profile storage is unavailable.
+    // A future subscription receives a new identity.
+    try { saveSourceAttention(source.id, "normal"); } catch { /* obsolete preference */ }
     clearActiveSource(source.id);
     setReadingEntry((current) => current?.sourceId === source.id ? undefined : current);
     setNotice(`已取消订阅「${source.title}」，独有文章与收藏已删除。`);
@@ -269,6 +273,7 @@ function AppShell() {
         onSelectLibrary={selectLibrary}
         onSelectSource={selectSource}
         onToggleGroup={(groupId) => setCollapsedSourceGroups((current) => ({ ...current, [groupId]: !current[groupId] }))}
+        onQuickPreview={initialUrl => setAddSourceSession({ token: crypto.randomUUID(), initialUrl })}
         onEditSource={openSourceSettings}
         onOpenSettings={() => setAppView("settings")}
       />
@@ -313,12 +318,13 @@ function AppShell() {
 
       {pending && <PreviewDialog key={pending.token} pending={pending} onCancel={() => setPending(undefined)} onConfirm={confirm} />}
       {addSourceSession && <AddSourceDialog
-        key={addSourceSession}
-        onClose={() => closeAddSource(addSourceSession)}
+        key={addSourceSession.token}
+        initialUrl={addSourceSession.initialUrl}
+        onClose={() => closeAddSource(addSourceSession.token)}
         onPreview={acceptPreview}
         onImportOpml={importOpml}
-        onZhihuStarted={() => finishSourceAddition(addSourceSession, "已打开知乎登录窗口；登录完成后会自动同步关注动态。")}
-        onAcademicSaved={() => finishSourceAddition(addSourceSession, "学术作者来源已添加，正在同步公开论文记录。")}
+        onZhihuStarted={() => finishSourceAddition(addSourceSession.token, "已打开知乎登录窗口；登录完成后会自动同步关注动态。")}
+        onAcademicSaved={() => finishSourceAddition(addSourceSession.token, "学术作者来源已添加，正在同步公开论文记录。")}
       />}
       {sourceDialog?.mode === "calibration" && <CalibrationDialog
         key={sourceDialog.token}

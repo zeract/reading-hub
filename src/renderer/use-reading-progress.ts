@@ -1,8 +1,9 @@
-import { useLayoutEffect, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { RewriteResult } from "../shared/rewrite";
 import type { Entry, ReaderArticle } from "../shared/types";
 
 type Anchor = { path: number[]; block: string; offset: number };
+export type VisitReference = (target: HTMLElement) => () => void;
 const prefix = "reading-hub.reading-progress.v1.";
 const maxDepth = 64;
 const fallback = new Map<string, Anchor | null>();
@@ -95,8 +96,10 @@ function visibleBlock(body: HTMLElement, port: DOMRect): Element {
 /** The rendered body is common to source documents, language variants,
  * rewrites and legacy HTML. Anchor to a block and a fraction of its height.
  * Negative offsets represent the small gap just above the next block. */
-function trackPosition(key: string, body: HTMLElement, scroll: HTMLElement, onRestore: (top: number) => void) {
+function trackPosition(key: string, body: HTMLElement, scroll: HTMLElement, onRestore: (top: number) => void,
+  visit: RefObject<VisitReference | null>) {
   let position = readPosition(key);
+  let saved = position;
   let block = position && locate(body, position);
   let lastTop = 0;
   let dirty = false;
@@ -108,7 +111,7 @@ function trackPosition(key: string, body: HTMLElement, scroll: HTMLElement, onRe
     if (!block || !body.contains(block)) block = locate(body, position);
     if (!block) return;
     const box = block.getBoundingClientRect();
-    if (!box.height) return;
+    if (!box.height && !block.hasAttribute("data-reader-target")) return;
     const delta = position.offset < 0 ? position.offset : position.offset * box.height;
     const shift = box.top - scroll.getBoundingClientRect().top + delta;
     if (Math.abs(shift) > 0.5) {
@@ -122,7 +125,8 @@ function trackPosition(key: string, body: HTMLElement, scroll: HTMLElement, onRe
     timer = undefined;
     if (!dirty) return;
     dirty = false;
-    savePosition(key, position);
+    saved = position;
+    savePosition(key, saved);
   }
   function capture() {
     if (!scroll.clientHeight || scroll.hidden || !body.isConnected || lastTop === scroll.scrollTop) return;
@@ -149,6 +153,35 @@ function trackPosition(key: string, body: HTMLElement, scroll: HTMLElement, onRe
     timer ??= window.setTimeout(flush, 200);
   }
 
+  // A reference jump is temporary. Preserve the reading anchor on disk and
+  // reflow the destination with the same observer as an ordinary paragraph.
+  // Actual scrolling after a jump still records a new reading position.
+  visit.current = target => {
+    capture();
+    flush();
+    const origin = { block, position, saved, top: scroll.scrollTop };
+    block = target;
+    position = identify(body, target);
+    if (position) position.offset = -24;
+    restore();
+    return () => {
+      block = origin.block;
+      position = origin.position;
+      if (position && block && body.contains(block)) restore();
+      else {
+        scroll.scrollTop = origin.top;
+        lastTop = scroll.scrollTop;
+      }
+      // Nested jumps may return to another transient location.
+      dirty = false;
+      flush();
+      if (saved !== origin.saved) {
+        saved = origin.saved;
+        savePosition(key, saved);
+      }
+    };
+  };
+
   if (!block) scroll.scrollTop = 0;
   else restore();
   const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(restore);
@@ -159,6 +192,7 @@ function trackPosition(key: string, body: HTMLElement, scroll: HTMLElement, onRe
   window.addEventListener("pagehide", flush);
   document.addEventListener("visibilitychange", flush);
   return () => {
+    visit.current = null;
     resize?.disconnect();
     scroll.removeEventListener("scroll", capture);
     scroll.removeEventListener("scrollend", flush);
@@ -171,6 +205,7 @@ function trackPosition(key: string, body: HTMLElement, scroll: HTMLElement, onRe
 export function useReadingProgress(bodyRef: RefObject<HTMLElement | null>, entry: Entry,
   original: ReaderArticle | undefined, rewrite: RewriteResult | undefined, onRestore: (top: number) => void) {
   const { id, createdAt } = entry;
+  const visit = useRef<VisitReference | null>(null);
   useLayoutEffect(() => {
     const body = bodyRef.current;
     const scroll = body?.closest<HTMLElement>(".reader-scroll");
@@ -179,6 +214,7 @@ export function useReadingProgress(bodyRef: RefObject<HTMLElement | null>, entry
       : original?.entryId === id && (original.document || original.contentHtml)
         ? ["source", original.url, original.activeLanguage, original.contentMode ?? "article"] : undefined;
     if (!variant) return;
-    return trackPosition(prefix + token(JSON.stringify([id, createdAt, ...variant])), body, scroll, onRestore);
+    return trackPosition(prefix + token(JSON.stringify([id, createdAt, ...variant])), body, scroll, onRestore, visit);
   }, [bodyRef, id, createdAt, original, rewrite, onRestore]);
+  return visit;
 }

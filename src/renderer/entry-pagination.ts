@@ -49,7 +49,9 @@ export function combineEntryPages(pages: EntryPage[]): EntryPage {
       if (!groups.has(group.sourceId)) groups.set(group.sourceId, group);
     }
   }
-  return { entries, nextCursor: pages.at(-1)?.nextCursor, ...(pages[0]?.todayGroups ? { todayGroups: [...groups.values()] } : {}) };
+  const todayTotal = pages[0]?.todayTotal;
+  return { entries, nextCursor: pages.at(-1)?.nextCursor, ...(pages[0]?.todayGroups ? { todayGroups: [...groups.values()] } : {}),
+    ...(todayTotal !== undefined ? { todayTotal } : {}) };
 }
 
 /**

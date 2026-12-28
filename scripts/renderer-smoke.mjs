@@ -389,6 +389,76 @@ async function clickText(selector, text) {
   await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find((element) => element.textContent.trim() === ${JSON.stringify(text)}).click()`);
 }
 function assert(condition, message) { if (!condition) throw new Error(message); }
+async function verifySourceSearch() {
+  await waitFor(window, "Boolean(document.querySelector('.source-filter'))");
+  const edit = value => evaluate(`(() => {
+    const input = document.querySelector('.source-search input');
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await edit("unknown.example.org");
+  await waitFor(window, "!!document.querySelector('.source-list [role=status]')");
+  await pressKey("Enter");
+  assert(await evaluate("[...document.querySelectorAll('.source-filter')].every(button => !button.offsetHeight) && !document.querySelector('dialog')"), "Plain text must filter locally without probing a website.");
+  await edit("workflow");
+  await waitFor(window, "[...document.querySelectorAll('.source-filter')].some(button => button.offsetHeight > 0 && button.textContent.includes('Workflow fixture'))");
+  await pressKey("Escape");
+  assert(await evaluate("document.querySelector('.source-search input').value === '' && !!document.querySelector('.source-group-heading')"), "Escape must restore the source tree.");
+  await edit("https://example.com/new-feed");
+  for (const [width, height, scale] of [[1024, 768, 1], [1440, 900, 1.25], [1280, 800, 1]]) {
+    await setViewport(width, height, scale);
+    assert(await evaluate("(() => { const form = document.querySelector('.source-search'); return form.scrollWidth <= form.clientWidth + 1 && form.querySelector('.source-search-submit').offsetHeight > 0; })()"), "The quick probe action must fit the sidebar.");
+  }
+  assert(!pendingPreviews.length, "Typing must not cross the source preview boundary.");
+  await pressKey("Enter");
+  await waitFor(window, "!!document.querySelector('.connector-form .primary:disabled')");
+  assert(pendingPreviews.length === 1, "Submitting a new address must perform exactly one probe.");
+  pendingPreviews.pop()();
+  await waitFor(window, "document.querySelector('.preview-source-title')?.textContent === 'https://example.com/new-feed'");
+  await pressKey("Escape");
+  await waitFor(window, "!document.querySelector('.dialog')");
+  assert(!confirmationRequests, "Cancelling a quick subscription must not save a source.");
+}
+
+async function verifySourceAttention() {
+  const daily = database.createSource({ url: "https://example.com/daily", title: "Attention fixture", kind: "rss", pollingEnabled: true });
+  database.saveEntries(Array.from({ length: 8 }, (_, i) => {
+    const id = "daily-" + i, url = daily.url + "/" + i;
+    return { id, sourceId: daily.id, url, canonicalUrl: url, title: "Attention post " + i, contentHash: id,
+      createdAt: Date.now(), read: i === 0, favorite: i === 1 };
+  }));
+  database.publishChanges();
+  const initial = JSON.stringify(database.listEntries({ sourceId: daily.id }));
+  const counts = JSON.stringify(database.getLibraryCounts());
+  const writes = [managementWrites, managementScopeWrites, managementRefreshes].join();
+  const cards = "[...document.querySelectorAll('.entry-card h2')].filter(h => h.textContent.startsWith('Attention post ')).length";
+  const choose = async (before, after) => {
+    await evaluate(`[...document.querySelectorAll('.source-filter')].find(button =>
+      button.querySelector('.source-title')?.textContent === 'Attention fixture').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))`);
+    await waitFor(window, "!!document.querySelector('.source-settings-form option[value=priority]')");
+    const select = "document.querySelector('.source-settings-form option[value=priority]').closest('select')";
+    assert(await evaluate(`${select}.value === '${before}'`), "Previously saved attention must survive closing the settings dialog.");
+    await evaluate(`{const control=${select};control.value='${after}';control.dispatchEvent(new Event('change',{bubbles:true}));}`);
+    await evaluate("document.querySelector('.source-settings-form').requestSubmit()");
+    await waitFor(window, "!document.querySelector('.source-settings-form')");
+  };
+  await clickText(".library-filter", "今日");
+  await waitFor(window, cards + " === 5");
+  await choose("normal", "priority");
+  await waitFor(window, cards + " === 8");
+  await choose("priority", "occasional");
+  await waitFor(window, cards + " === 0");
+  await clickText(".library-filter", "全部内容");
+  await waitFor(window, cards + " === 8");
+  await choose("occasional", "normal");
+  await clickText(".library-filter", "今日");
+  await waitFor(window, cards + " === 5");
+  assert(writes === [managementWrites, managementScopeWrites, managementRefreshes].join()
+    && initial === JSON.stringify(database.listEntries({ sourceId: daily.id })) && counts === JSON.stringify(database.getLibraryCounts()),
+    "Changing attention must not write source settings, refresh, or change stored cards or library counts.");
+}
+
 async function verifySourceMethods() {
   await evaluate("document.querySelector('[aria-label=\"添加来源\"]').focus(); document.querySelector('[aria-label=\"添加来源\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.dialog'))");
@@ -457,6 +527,7 @@ async function runChecks() {
   if (preloadErrors.length) throw new Error(`沙箱预加载加载失败：${preloadErrors.join("；")}`);
   const preloadError = messages.find((message) => /Unable to load preload script|module not found/i.test(message));
   if (preloadError) throw new Error(`沙箱预加载加载失败：${preloadError}`);
+  await verifySourceSearch();
   if (process.argv.includes("--source-dialogs")) {
     await verifySourceMethods();
     console.log("Reading Hub source-dialog scope: passed; three source methods, removed IPC bridge, keyboard navigation, modal focus and four viewport/zoom layouts verified.");
@@ -1496,6 +1567,7 @@ async function runChecks() {
   await evaluate("[...document.querySelectorAll('.source-filter')].find(button => button.querySelector('.source-title')?.textContent.startsWith('LongSource')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))");
   await waitFor(window, "document.querySelector('.source-settings-form input')?.value.startsWith('LongSource')");
   await evaluate("document.querySelector('.dialog [aria-label=\"关闭\"]').click()");
+  await verifySourceAttention();
   console.log("Reading Hub renderer smoke test: passed; collection/search/read-failure/read-success/read-cancellation/late-read/image-proxy/image-cancellation/late-image/ai-module-deferred-load/ai-module-retry/ai-answer-reuse/ai-error-flush/ai-close-cancellation/unsubscribe/restore/settings-draft/settings-save-lock/settings-close/modal-keyboard/modal-focus/image-preview-dismissal/source-preview-lifetime, library layouts and four academic/settings layouts verified.");
 }
 

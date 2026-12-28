@@ -1,4 +1,6 @@
 import { facetIdentity, sameSubscriptionScope } from "../shared/subscription-scope";
+import { TODAY_PREVIEW_SIZE, type SourceAttention } from "../shared/today";
+import { saveSourceAttention, sourceAttention } from "./source-attention";
 import { sourceCapabilities, sourceHealthLabel } from "../shared/source-capabilities";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { ModalSurface } from "./modal-surface";
@@ -43,7 +45,8 @@ export function PreviewDialog({ pending, onCancel, onConfirm }: { pending: Pendi
   </Dialog>;
 }
 
-export function AddSourceDialog({ onClose, onPreview, onImportOpml, onZhihuStarted, onAcademicSaved }: {
+export function AddSourceDialog({ initialUrl, onClose, onPreview, onImportOpml, onZhihuStarted, onAcademicSaved }: {
+  initialUrl?: string;
   onClose: () => void;
   onPreview: (preview: PendingPreview) => void;
   onImportOpml: () => Promise<OpmlImportResult>;
@@ -55,6 +58,16 @@ export function AddSourceDialog({ onClose, onPreview, onImportOpml, onZhihuStart
   const [methodsExpanded, setMethodsExpanded] = useState(false);
   const tabList = useRef<HTMLDivElement>(null);
   const methodId = useId();
+  const publicForm = useRef<HTMLFormElement>(null);
+
+  // The sidebar submit is one explicit probe. Use the same validated form and
+  // lifetime as manual entry, even across Strict Mode replay or tab changes.
+  useEffect(() => {
+    if (!initialUrl) return;
+    let current = true;
+    queueMicrotask(() => { if (current) publicForm.current?.requestSubmit(); });
+    return () => { current = false; };
+  }, [initialUrl]);
 
   function focusMethod(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -78,7 +91,7 @@ export function AddSourceDialog({ onClose, onPreview, onImportOpml, onZhihuStart
     {SOURCE_METHODS.map((item) => <div key={item.id} className="source-method-panel" role="tabpanel" id={`${methodId}-panel-${item.id}`} aria-labelledby={`${methodId}-tab-${item.id}`} hidden={method !== item.id} tabIndex={0}>
       {method === item.id && <>
         <p className="source-method-description">{item.description}</p>
-        {item.id === "public" && <PublicSourcePane onPreview={onPreview} onImportOpml={onImportOpml} />}
+        {item.id === "public" && <PublicSourcePane formRef={publicForm} initialUrl={initialUrl} onPreview={onPreview} onImportOpml={onImportOpml} />}
         {item.id === "zhihu" && <ZhihuSourcePane onStarted={onZhihuStarted} />}
         {item.id === "academic" && <AcademicSourcePane onSaved={onAcademicSaved} />}
       </>}
@@ -95,8 +108,11 @@ function SourceActionFeedback({ status, error }: { status?: string; error?: stri
   </div>;
 }
 
-function PublicSourcePane({ onPreview, onImportOpml }: { onPreview: (preview: PendingPreview) => void; onImportOpml: () => Promise<OpmlImportResult> }) {
-  const [url, setUrl] = useState("");
+function PublicSourcePane({ formRef, initialUrl, onPreview, onImportOpml }: {
+  formRef: React.Ref<HTMLFormElement>; initialUrl?: string;
+  onPreview: (preview: PendingPreview) => void; onImportOpml: () => Promise<OpmlImportResult>;
+}) {
+  const [url, setUrl] = useState(initialUrl ?? "");
   const [imported, setImported] = useState<string>();
   const { busy, error, run, invalidate, clearError } = useAsyncAction();
   const operation = useRef<"preview" | "import" | undefined>(undefined);
@@ -124,7 +140,7 @@ function PublicSourcePane({ onPreview, onImportOpml }: { onPreview: (preview: Pe
       if (isCurrent() && !result.cancelled) setImported(`已导入 ${result.imported} 个 Feed${result.existing ? `；${result.existing} 个已存在` : ""}${result.skipped ? `；跳过 ${result.skipped} 个` : ""}。`);
     });
   }
-  return <form className="connector-form" onSubmit={(event) => void submit(event)}>
+  return <form ref={formRef} className="connector-form" onSubmit={(event) => void submit(event)}>
     <label htmlFor="source-url">网址</label>
     <input id="source-url" value={url} onChange={(event) => editUrl(event.target.value)} placeholder="https://… 或 http://…" type="url" required />
     <p className="dialog-intro">优先识别 RSS、Atom、JSON Feed；没有 Feed 时会从公开页面提取文章卡片。也可导入 OPML。明确添加的本机地址仅接受 RSS/Atom/JSON Feed，不能用于网页提取。</p>
@@ -254,9 +270,14 @@ export function SourceSettingsDialog({ source, onClose, onSaved, onRefresh, onCa
 }) {
   const [title, setTitle] = useState(source.title);
   const [category, setCategory] = useState(source.category || "");
+  const [initialAttention] = useState(() => sourceAttention(source.id));
+  const [attention, setAttention] = useState(initialAttention);
   const kind = source.kind;
   const [pollingEnabled, setPollingEnabled] = useState(source.pollingEnabled);
   const [refresh, setRefresh] = useState<"default" | "30" | "60" | "120" | "240" | "720" | "1440">(source.refreshIntervalMinutes ? String(source.refreshIntervalMinutes) as "30" | "60" | "120" | "240" | "720" | "1440" : "default");
+  // Compare against the form as opened. A newly published source can arrive
+  // while this dialog is open without the user editing any of its fields.
+  const [initialSettings] = useState(() => ({ title, category, pollingEnabled, refresh }));
   const [collection, setCollection] = useState<SourceCollectionSettings>();
   const [initialCollectionScope, setInitialCollectionScope] = useState<SubscriptionScope>();
   const refreshPending = useRef(false);
@@ -281,7 +302,12 @@ export function SourceSettingsDialog({ source, onClose, onSaved, onRefresh, onCa
   async function save(event: FormEvent) {
     event.preventDefault();
     await run(async (isCurrent) => {
-      await window.reader.updateSourceSettings(source.id, {
+      const attentionChanged = attention !== initialAttention;
+      const metadataChanged = title !== initialSettings.title || category !== initialSettings.category ||
+        pollingEnabled !== initialSettings.pollingEnabled || refresh !== initialSettings.refresh;
+      // Changing the daily view alone must not touch the source revision,
+      // subscription checkpoints or an in-flight poll.
+      if (!attentionChanged || metadataChanged) await window.reader.updateSourceSettings(source.id, {
         title,
         category,
         kind,
@@ -302,6 +328,7 @@ export function SourceSettingsDialog({ source, onClose, onSaved, onRefresh, onCa
       // it just because the scope itself has already been saved.
       if (manual || !capabilities.canPoll || !pollingEnabled) refreshPending.current = false;
       if (refreshPending.current) await refreshSource();
+      if (attentionChanged && isCurrent()) saveSourceAttention(source.id, attention);
       await onSaved();
     });
   }
@@ -326,6 +353,11 @@ export function SourceSettingsDialog({ source, onClose, onSaved, onRefresh, onCa
     <form className="source-settings-form" onSubmit={(event) => void save(event)}>
       <div className="source-settings-body">
         <label>来源名称<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} required autoFocus disabled={busy} /></label>
+        <label>关注程度<select value={attention} onChange={event => setAttention(event.target.value as SourceAttention)} disabled={busy}>
+          <option value="priority">重点关注 · 今日全部展示</option>
+          <option value="normal">普通关注 · 今日预览 {TODAY_PREVIEW_SIZE} 篇</option>
+          <option value="occasional">偶尔浏览 · 不在今日展示</option>
+        </select></label>
         <label>来源文件夹<input value={category} onChange={(event) => setCategory(event.target.value)} maxLength={60} placeholder="留空则自动归类" disabled={busy} /></label>
         <p className="source-settings-note">来源文件夹仅保存在本机，用于将来源整理为可折叠的分组；它不会过滤文章。</p>
         <p className="source-settings-note">信源类型：{sourceKindLabel(source.kind)}</p>

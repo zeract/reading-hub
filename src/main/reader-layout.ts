@@ -54,6 +54,12 @@ export function normalizeReaderLayout($: Document, root: any, pageUrl: string): 
     graphic.replaceWith(figure);
   });
 
+  // A declared footnote can live in an otherwise decorative aside/footer.
+  // Retain the declared container only. Its children still undergo normal
+  // noise removal, URL validation and sanitization.
+  root.find('aside[role="doc-footnote"], aside[role="doc-endnote"], footer[role="doc-endnotes"], footer[data-footnotes]').each((_i: number, node: any) => {
+    node.name = "div";
+  });
   const notes: any[] = [];
   root.find(".sidenote, .marginnote").each((_i: number, node: any) => {
     const note = $(node);
@@ -63,9 +69,9 @@ export function normalizeReaderLayout($: Document, root: any, pageUrl: string): 
     note.siblings("label").filter((_j: number, label: any) => $(label).attr("for") === id).remove();
     toggle.remove();
     note.find(".sidenote-number-copy").remove();
-    const item = $("<li>").append(note.contents());
+    const item = $("<li>").attr({ id, role: "doc-endnote" }).append(note.contents());
     notes.push(item);
-    note.replaceWith($("<sup>").text(`[旁注 ${notes.length}]`));
+    note.replaceWith($("<sup>").attr({ role: "doc-noteref", "aria-describedby": id }).text(`[旁注 ${notes.length}]`));
   });
   if (notes.length) {
     const section = $("<section>").append($("<h2>").text("旁注"));

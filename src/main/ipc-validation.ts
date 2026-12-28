@@ -1,4 +1,4 @@
-import { TODAY_PREVIEW_SIZE } from "../shared/today";
+import { parseTodayAttention, TODAY_PREVIEW_SIZE } from "../shared/today";
 import { validAiEffort } from "../shared/ai-model";
 import type {
   AiArticleContext,
@@ -120,12 +120,13 @@ export function parseEntryPageQuery(value: unknown): EntryPageQuery | undefined 
   const pageSize = value.pageSize === undefined ? undefined : boundedInteger(value.pageSize, 1, 200, "文章分页大小无效。");
   const cursor = value.cursor === undefined ? undefined : parseEntryPageCursor(value.cursor);
   const query: EntryPageQuery = { ...base, ...(pageSize === undefined ? {} : { pageSize }), ...(cursor === undefined ? {} : { cursor }) };
-  if (value.todayGroup !== undefined) {
+  if (value.todayAttention !== undefined || value.todayGroup !== undefined) {
     if (!base.collectedToday || base.startAt === undefined || base.endAt === undefined ||
         base.endAt - base.startAt > 26 * 60 * 60_000 || base.sourceId || base.search || base.collection ||
         base.dismissed || base.sort || base.publishedOnly || base.facetSelections || base.read !== undefined || base.favorite !== undefined) {
       throw new Error("今日来源分组范围无效。");
     }
+    if (value.todayAttention !== undefined) query.todayAttention = parseTodayAttention(value.todayAttention);
     if (value.todayGroup === "preview" && (pageSize === undefined || pageSize >= TODAY_PREVIEW_SIZE)) {
       query.todayGroup = "preview";
     } else if (isRecord(value.todayGroup)) {

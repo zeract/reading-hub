@@ -5,6 +5,7 @@ import { ENTRY_PAGE_SIZE, combineEntryPages, mergeEntryPages, nextEntryPageQuery
 import { errorMessage } from "./errors";
 import { entryQueryForLibrary, type LibraryView } from "./library-view";
 import { groupSources } from "./source-groups";
+import { todayAttention } from "./source-attention";
 import { isSameLibrarySelection, type LibrarySelection } from "./source-selection";
 import type { EntryCommit } from "./use-entry-mutations";
 
@@ -64,6 +65,10 @@ export function useLibraryData() {
     // Recompute today's range on refresh, including when the app stays open overnight.
     const current = currentSelection.current;
     const query = entryQueryForLibrary(current.view, current.sourceId, new Date(), current.search);
+    if (query.collectedToday && !query.sourceId && !query.search) {
+      const choices = todayAttention();
+      if (choices) query.todayAttention = choices;
+    }
     const sameQuery = JSON.stringify(query) === JSON.stringify(loadedQuery.current);
     const pageCount = sameQuery ? loadedPageCount.current : 1;
     // Only a contiguous single flag change can reuse the loaded prefix.
@@ -248,8 +253,22 @@ export function useLibraryData() {
     if (!query?.collectedToday || !accepted.current.todayGroups) return;
     return changeTodayGroup(query, id, toggle, () => accepted.current, accept);
   }, [accept]);
+  // Show the preview immediately. Continue priority sources one bounded
+  // local page at a time, including groups reached by outer pagination.
+  useEffect(() => {
+    if (entryLoadState !== "ready" || !page.todayGroups || page !== accepted.current) return;
+    for (const group of page.todayGroups) {
+      if (!group.priority || !group.nextCursor) continue;
+      const state = page.expanded?.get(group.sourceId);
+      if (state?.loading) return;
+      if (state && (!state.cursor || state.error)) continue;
+      void changeGroup(group.sourceId, false);
+      return;
+    }
+  }, [page, entryLoadState, changeGroup]);
+
   const today = useMemo(() => page.todayGroups ? {
-    total: libraryCounts.today,
+    total: page.todayTotal ?? libraryCounts.today,
     groups: overviewGroups(page),
     toggle: (id: string) => changeGroup(id, true),
     loadMore: (id: string) => changeGroup(id, false)

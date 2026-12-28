@@ -13,6 +13,7 @@ export { selectReaderCover } from "./reader-media";
 import { mergeMathMacros, extractMathJaxConfigMacros, extractMacroDeclarations, type MathMacroScope } from "./reader-math-macros";
 import { readerLanguageChoices } from "../shared/reader-languages";
 import { normalizeReaderLayout } from "./reader-layout";
+import { captureReaderReferences } from "./reader-references";
 import { selectInlineLanguages } from "./reader-inline-languages";
 import {
   hasZhihuAnnotationMarker,
@@ -464,7 +465,7 @@ function removeDuplicateArticleChrome(
     const anchor = $(node);
     const text = normalText(anchor.text());
     if (!text || /^[#¶§🔗]+$/u.test(text)) anchor.remove();
-    else anchor.replaceWith(anchor.contents());
+    else if (anchor.hasClass("headerlink")) anchor.replaceWith(anchor.contents());
   });
   content.find("h1, h2, h3").each((_index: number, node: any) => {
     if (normalText($(node).text()) === title) $(node).remove();
@@ -805,6 +806,7 @@ export function prepareSanitizedContent(rawHtml: string, pageUrl: string, resour
   preserveMathScripts($, root, formulas);
   preserveRenderedMath($, root, formulas);
   removeReaderNoise($, root, pageUrl);
+  const installReferences = captureReaderReferences($, root, pageUrl, resourceBaseUrl);
   for (const node of root.find("*").toArray()) {
     const element = $(node);
     const tag = (node as any).tagName?.toLowerCase();
@@ -895,6 +897,7 @@ export function prepareSanitizedContent(rawHtml: string, pageUrl: string, resour
     }
     removeAllAttributes(element);
   }
+  installReferences?.();
   preserveTextMath($, root, formulas);
   normaliseTeXCitationLinks($, root, resourceBaseUrl);
   materializeFormulaAnchors($, root, formulas);

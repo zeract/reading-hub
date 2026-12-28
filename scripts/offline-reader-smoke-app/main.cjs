@@ -7,7 +7,10 @@ const webFeed=process.env.READING_HUB_OFFLINE_WEB_FEED==='1';
 const reconcile=process.env.READING_HUB_OFFLINE_RECONCILE==='1';
 app.setPath('userData',path.join(directory,'browser-'+phase));
 const image='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-const content='<h2>离线文档</h2><p>'+('离线保存正文。 '.repeat(40))+'</p><table><tr><th>字段</th><td>value</td></tr></table><pre><code>const offline = true;</code></pre><p>$x^2$</p><img src="https://example.com/one.gif"><img src="https://example.com/two.svg">';
+const content='<h2 id="intro">离线文档</h2><p>'+('离线保存正文。 '.repeat(40))+
+ '</p><p><a href="#intro">回到章节</a> <sup><a role="doc-noteref" href="#fn1">1</a></sup></p>'+
+ '<table><tr><th>字段</th><td>value</td></tr></table><pre><code>const offline = true;</code></pre><p>$x^2$</p>'+
+ '<img src="https://example.com/one.gif"><img src="https://example.com/two.svg"><ol><li id="fn1" role="doc-endnote">离线附注</li></ol>';
 let db,library,sync,window;
 app.whenReady().then(async()=>{
  const {ReadingDatabase}=require(path.join(base,'database.js'));const {ArticleReader}=require(path.join(base,'article-reader.js'));
@@ -50,7 +53,12 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await until(()=>imageReads===2);
   const dom=await window.webContents.executeJavaScript(`({text:document.body.textContent,table:document.querySelectorAll('table').length,code:document.querySelector('pre code')?.textContent,math:document.querySelectorAll('.katex').length,images:[...document.querySelectorAll('img')].map(i=>({width:i.naturalWidth,url:i.src}))})`);
   assert.ok(dom.text.includes('离线文档'));assert.equal(dom.table,1);assert.equal(dom.code,'const offline = true;');assert.equal(dom.math,1);assert.equal(dom.images.length,2);assert.equal(network,0);assert.equal(browserNetwork,0);
-  console.log('Fresh Electron process, real ArticleBody/image hook: table/code/math and 2/2 images decoded with network disabled.');
+  const references=await window.webContents.executeJavaScript(`Array.from(document.querySelectorAll('a[data-reader-ref]'),link=>{
+    const targets=Array.from(document.querySelectorAll('[data-reader-target]')).filter(el=>el.dataset.readerTarget===link.dataset.readerRef);
+    return [targets.length,targets[0]?.textContent,targets[0]?.dataset.readerNote==='true'];
+  })`);
+  assert.deepEqual(references,[[1,'离线文档',false],[1,'离线附注',true]]);
+  console.log('Fresh Electron process, real ArticleBody/image hook: section and footnote, table/code/math and 2/2 images decoded with network disabled.');
  }
  await sync?.close();await library.close();db.close();window?.destroy();app.exit(0);
 }).catch(async error=>{console.error(error);await sync?.close();await library?.close();db?.close();app.exit(1);});

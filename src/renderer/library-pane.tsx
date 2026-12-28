@@ -1,13 +1,14 @@
 import { MetadataImage } from "./startup-media";
 import type { EntryMutationPending } from "./use-entry-mutations";
 import { TimelineEmptyState } from "./timeline-empty-state";
-import { useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useMemo, useState, type ReactNode } from "react";
 import {EntryWindow} from "./entry-window";
 import type { Entry, LibraryCounts, Source } from "../shared/types";
 import { TODAY_PREVIEW_SIZE } from "../shared/today";
 import type { LibraryView } from "./library-view";
 import type { TodayOverview } from "./today-overview";
 import type { SourceGroup } from "./source-groups";
+import { findSources, indexSources } from "./source-search";
 import { sourceHealthLabel } from "../shared/source-capabilities";
 import { AppIcon, SourceIcon, type AppIconName } from "./ui-icons";
 import { isUnclaimedEscape } from "./keyboard-events";
@@ -25,21 +26,22 @@ function LibraryFilter({ view, currentView, label, icon, onSelect, children }: {
   </button>;
 }
 
-function SourceNavigationRow({ source, selected, onSelect, onEdit }: {
+const SourceNavigationRow = memo(function SourceNavigationRow({ source, selected, hidden, localOnly, onSelect, onEdit }: {
+  hidden: boolean; localOnly: boolean;
   source: Source; selected: boolean; onSelect: (sourceId: string) => void; onEdit: (source: Source) => void;
 }) {
-  return <div className="source-row" onContextMenu={(event) => { event.preventDefault(); onEdit(source); }} onKeyDown={(event) => {
+  return <div className="source-row" hidden={hidden} onContextMenu={(event) => { event.preventDefault(); onEdit(source); }} onKeyDown={(event) => {
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault(); onEdit(source);
     }
   }}>
     <button type="button" className={`source-filter ${selected ? "selected" : ""}`} aria-current={selected ? "page" : undefined} onClick={() => onSelect(source.id)} title={`${source.title} · ${sourceHealthLabel(source)}（右键配置）`} aria-label={`查看 ${source.title}；右键打开来源设置`}>
-      <SourceIcon source={source} /><span className="source-title">{source.title}</span>{source.status !== "active" && <span className="source-health-indicator" aria-label={sourceHealthLabel(source)}>•</span>}
+      <SourceIcon source={source} localOnly={localOnly} /><span className="source-title">{source.title}</span>{source.status !== "active" && <span className="source-health-indicator" aria-label={sourceHealthLabel(source)}>•</span>}
     </button>
   </div>;
-}
+});
 
-export function SourceSidebar({ sources, groups, libraryView, activeSourceId, libraryCounts, countsStale, collapsedGroups, onSelectLibrary, onSelectSource, onToggleGroup, onEditSource, onOpenSettings }: {
+export function SourceSidebar({ sources, groups, libraryView, activeSourceId, libraryCounts, countsStale, collapsedGroups, onSelectLibrary, onSelectSource, onToggleGroup, onEditSource, onOpenSettings, onQuickPreview }: {
   sources: Source[];
   groups: SourceGroup[];
   libraryView: LibraryView;
@@ -52,8 +54,13 @@ export function SourceSidebar({ sources, groups, libraryView, activeSourceId, li
   onToggleGroup: (groupId: string) => void;
   onEditSource: (source: Source) => void;
   onOpenSettings: () => void;
+  onQuickPreview: (url: string) => void;
 }) {
-  const subscribedCount = sources.filter((source) => source.subscribed !== false).length;
+  const [query, setQuery] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const index = useMemo(() => indexSources(sources), [sources]);
+  const matches = useMemo(() => findSources(index, query), [index, query]);
+  function clearSearch() { setQuery(""); input.current?.focus(); }
   const navigation = { currentView: activeSourceId ? undefined : libraryView, onSelect: onSelectLibrary };
   return <aside className="sidebar">
     <nav className="library-nav" aria-label="阅读分类">
@@ -64,15 +71,47 @@ export function SourceSidebar({ sources, groups, libraryView, activeSourceId, li
       <LibraryFilter {...navigation} view="favorite" label="收藏" icon="favorite"><LibraryCount value={libraryCounts.favorite} stale={countsStale} /></LibraryFilter>
     </nav>
     <section className="source-section" aria-labelledby="source-heading">
-      <div className="section-title" id="source-heading">来源 <span>{subscribedCount}</span></div>
+      <div className="section-title" id="source-heading">来源 <span aria-live="polite">{matches?.ids.size ?? index.length}</span></div>
+      <form className="source-search" role="search" aria-label="查找来源" onSubmit={event => {
+        event.preventDefault();
+        if (matches?.previewUrl) {
+          clearSearch();
+          onQuickPreview(matches.previewUrl);
+        } else if (matches?.ids.size === 1) {
+          onSelectSource(matches.ids.values().next().value);
+        }
+      }}>
+        <div className="source-search-field">
+          <AppIcon name="search" />
+          <input ref={input} type="search" autoComplete="off" spellCheck={false} placeholder="搜索来源或粘贴网址"
+            aria-label="搜索来源或粘贴网址" value={query} onChange={event => setQuery(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+              if (query && isUnclaimedEscape(event.nativeEvent)) { event.preventDefault(); clearSearch(); }
+            }} />
+          {query && <button className="source-search-clear" type="button" aria-label="清除来源搜索" onClick={clearSearch}>×</button>}
+        </div>
+        {matches?.previewUrl && <button type="submit" className="source-search-submit action-button">探测来源</button>}
+      </form>
       <div className="source-list">
-        {groups.map((group) => <section className="source-group" key={group.id}>
-          <button type="button" className="source-group-heading" onClick={() => onToggleGroup(group.id)} aria-expanded={!collapsedGroups[group.id]}>
-            <span className="source-group-label"><AppIcon name={collapsedGroups[group.id] ? "chevron-right" : "chevron-down"} /><AppIcon name="folder" /><span title={group.title}>{group.title}</span></span><em>{group.sources.length}</em>
-          </button>
-          {!collapsedGroups[group.id] && group.sources.map((source) => <SourceNavigationRow key={source.id} source={source} selected={activeSourceId === source.id} onSelect={onSelectSource} onEdit={onEditSource} />)}
-        </section>)}
-        {!subscribedCount && <p className="empty-side">先添加一个公开 Feed 或网页。</p>}
+        {groups.map((group) => {
+          const collapsed = Boolean(collapsedGroups[group.id]);
+          // Keep loaded icons mounted while filtering. A search result inside
+          // a closed folder uses its initial and cannot start a network load.
+          return <section className="source-group" key={group.id} hidden={matches && !group.sources.some(source => matches.ids.has(source.id))}>
+            {!matches && <button type="button" className="source-group-heading" onClick={() => onToggleGroup(group.id)} aria-expanded={!collapsed}>
+              <span className="source-group-label"><AppIcon name={collapsed ? "chevron-right" : "chevron-down"} /><AppIcon name="folder" /><span title={group.title}>{group.title}</span></span><em>{group.sources.length}</em>
+            </button>}
+            {group.sources.map(source => {
+              const matched = matches?.ids.has(source.id);
+              if (collapsed && !matched) return null;
+              return <SourceNavigationRow key={source.id} source={source} selected={activeSourceId === source.id}
+                hidden={matched === false} localOnly={collapsed} onSelect={onSelectSource} onEdit={onEditSource} />;
+            })}
+          </section>;
+        })}
+        {matches && !matches.ids.size && !matches.previewUrl && <p className="empty-side" role="status">{matches.error || "未找到匹配的来源。"}</p>}
+        {!matches && !index.length && <p className="empty-side">先添加一个公开 Feed 或网页。</p>}
       </div>
     </section>
     <footer className="sidebar-footer"><button type="button" className="sidebar-settings-button" onClick={onOpenSettings} aria-label="打开设置" title="设置"><AppIcon name="settings" /><span>设置</span></button></footer>
@@ -208,8 +247,8 @@ function TodayControls({ overview, sourceId, name, position, last }: {
     }
   }, [last, group?.expanded, group?.error, group?.loading]);
   if (!group || group.total <= TODAY_PREVIEW_SIZE) return null;
-  const toggle = position === TODAY_PREVIEW_SIZE;
-  const showMore = last && group.expanded && group.hasMore;
+  const toggle = !group.priority && position === TODAY_PREVIEW_SIZE;
+  const showMore = last && group.expanded && group.hasMore && (!group.priority || !!group.error);
   if (!toggle && !showMore) return null;
   const label = group.expanded ? "收起" : `展开其余 ${group.total - TODAY_PREVIEW_SIZE} 篇`;
   // Keep the disclosure on the last preview item, even while fetching more.

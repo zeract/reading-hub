@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SourceSettingsDialog } from "../src/renderer/source-dialogs";
+import { saveSourceAttention, sourceAttention } from "../src/renderer/source-attention";
 import type { Source, SourceCollectionSettings } from "../src/shared/types";
 import { stubDialogPlatform } from "./dialog-platform";
 stubDialogPlatform();
@@ -18,8 +19,58 @@ beforeEach(() => {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
-async function mount() { await act(async () => root.render(<SourceSettingsDialog source={source} onClose={() => undefined} onSaved={async () => undefined} onRefresh={async () => undefined} onCalibrate={() => undefined} onDelete={async () => undefined} onReconnectZhihu={async () => undefined} />)); }
+async function mount(current = source) { await act(async () => root.render(<SourceSettingsDialog source={current} onClose={() => undefined} onSaved={async () => undefined} onRefresh={async () => undefined} onCalibrate={() => undefined} onDelete={async () => undefined} onReconnectZhihu={async () => undefined} />)); }
 const options = () => [...container.querySelectorAll<HTMLLabelElement>(".facet-option")];
+const attention = () => container.querySelector<HTMLOptionElement>('option[value="priority"]')!.closest("select")!;
+async function choose(value: string) {
+  await act(async () => {
+    attention().value = value;
+    attention().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+it("persists only an explicit attention change and leaves subscription settings untouched", async () => {
+  try {
+    saveSourceAttention("other", "priority");
+    await mount();
+    expect(attention().value).toBe("normal");
+    await choose("occasional");
+    expect(sourceAttention(source.id)).toBe("normal");
+    await save();
+    expect(sourceAttention(source.id)).toBe("occasional");
+    await act(async () => root.render(null));
+    await mount();
+    expect(attention().value).toBe("occasional");
+    await choose("normal");
+    await save();
+    expect(sourceAttention(source.id)).toBe("normal");
+    expect(sourceAttention("other")).toBe("priority");
+    expect(update).not.toHaveBeenCalled();
+    expect(window.reader.updateSourceSettings).not.toHaveBeenCalled();
+  } finally { localStorage.clear(); }
+});
+it("does not write an old settings draft when a late library refresh arrives during an attention-only edit", async () => {
+  try {
+    await mount();
+    await choose("priority");
+    await mount({ ...source, title: "Changed elsewhere", category: "Another folder", pollingEnabled: false });
+    await save();
+    expect(window.reader.updateSourceSettings).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(sourceAttention(source.id)).toBe("priority");
+  } finally { localStorage.clear(); }
+});
+it("keeps the previous projection and reports storage failure in the open settings dialog", async () => {
+  try {
+    saveSourceAttention(source.id, "priority");
+    await mount();
+    await choose("occasional");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("quota"); });
+    await save();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("未能保存本机关注程度");
+    expect(sourceAttention(source.id)).toBe("priority");
+    expect(window.reader.updateSourceSettings).not.toHaveBeenCalled();
+  } finally { vi.restoreAllMocks(); localStorage.clear(); }
+});
 function inspectButton() { return container.querySelector<HTMLButtonElement>(".source-collection-scope__heading button"); }
 async function save() { await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))); }
 it("keeps saved filters visible and removable when no articles or discovery capability remain", async () => {
