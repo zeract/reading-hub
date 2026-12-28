@@ -506,7 +506,9 @@ async function verifySourceMethods() {
 async function runChecks() {
   await verifyNavigationPolicy();
   await window.loadFile(renderer);
-  await window.webContents.executeJavaScript(`document.fonts.ready.then(() => document.fonts.load('19px "Zhuque Fangsong"', "中文阅读")).then(fonts => { if (fonts.length !== 1 || fonts[0].status !== "loaded") throw new Error("Bundled Chinese font failed to load"); })`);
+  await window.webContents.executeJavaScript(`document.fonts.ready.then(() => document.fonts.load('17px "Noto Serif SC"', "中文阅读")).then(fonts => {
+    if (fonts.length !== 1 || fonts[0].status !== "loaded" || fonts[0].weight !== "200 900") throw new Error("Bundled variable Chinese font failed to load");
+  })`);
   await waitFor(window, "typeof window.reader === 'object' && typeof window.reader.listSources === 'function' && Boolean(document.querySelector('.shell'))");
   await fullscreenSnapshotStarted;
   window.webContents.send("window:fullscreen-changed", true);
@@ -659,9 +661,24 @@ async function runChecks() {
 
   assert(database.getEntry("success").read, "Successful content must become read.");
   await waitFor(window, "document.querySelector('.article-body img')?.naturalWidth === 1");
+  const originalFont = await evaluate("getComputedStyle(document.querySelector('.article-body')).fontFamily");
+  assert(/^"?Palatino"?,/.test(originalFont) && originalFont.includes("Noto Serif SC"), "Original prose must use Palatino and bundled Noto Serif SC.");
   assert(await evaluate("!document.querySelector('.reader-controls') && !document.querySelector('.reader-toolbar [aria-label=\"放大字号\"]')"), "Typography controls must only appear in settings.");
   await evaluate("document.querySelector('[aria-label=\"打开设置\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.settings-font-controls'))");
+  const settingsTheme = await evaluate(`(() => {
+    const style = selector => getComputedStyle(document.querySelector(selector));
+    const selected = style('.settings-sidebar nav button.selected');
+    return {
+      title: style('.settings-content h1').fontFamily, navigation: selected.fontFamily,
+      foreground: selected.color, background: selected.backgroundColor,
+      page: style('.settings-content').backgroundColor, card: style('.settings-card').backgroundColor
+    };
+  })()`);
+  assert(settingsTheme.title === originalFont && settingsTheme.navigation === originalFont
+    && settingsTheme.foreground === "rgb(255, 255, 255)" && settingsTheme.background === "rgb(17, 17, 17)"
+    && settingsTheme.page === settingsTheme.foreground && settingsTheme.card === "rgb(250, 250, 250)",
+    "Settings should share the reader's heading typeface, navigation contrast and light surfaces.");
   await evaluate("window.originalPreferenceSetItem = Storage.prototype.setItem; Storage.prototype.setItem = function(key, value) { if (key === 'reading-hub.reader-preferences.v1') throw new DOMException('Synthetic storage failure', 'QuotaExceededError'); return window.originalPreferenceSetItem.call(this, key, value); }; document.querySelector('[aria-label=\"放大字号\"]').click()");
   await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   await evaluate("document.querySelector('[aria-label=\"返回阅读器\"]').click()");
@@ -827,11 +844,11 @@ async function runChecks() {
     assert(await evaluate("document.querySelector('.reader-version-tabs [aria-selected=\"true\"]').textContent==='中文改写' && getComputedStyle(document.querySelector('.reader-version-tabs [aria-selected=\"true\"]')).borderTopWidth==='0px'"), "Version selection must use borderless inline tabs.");
     assert(await evaluate("document.querySelector('.reader-version-tabs [aria-selected=\"true\"]').closest('.reader-toolbar') === document.querySelector('.favorite-button').closest('.reader-toolbar') && document.querySelector('.reader-version-tabs [aria-selected=\"true\"]').getBoundingClientRect().left < document.querySelector('.favorite-button').getBoundingClientRect().left"), "Version tabs belong at the left of the favorite toolbar.");
     assert(await evaluate("document.querySelector('.reader-rewritten button')===null && !/本地保存|理解偏差|未进行额外|fixture-rewrite|重新生成|检查改写/.test(document.querySelector('.reader-rewritten').textContent)"), "Completed rewrite must show only title and body.");
-    assert(await evaluate("getComputedStyle(document.querySelector('.reader-rewritten .article-body')).fontFamily.startsWith('\"Zhuque Fangsong\"')"), "Rewritten prose must use the bundled Fangsong face.");
+    assert(await evaluate("getComputedStyle(document.querySelector('.reader-rewritten .article-body')).fontFamily") === originalFont, "Rewritten prose must use the original reader font stack.");
     assert(await evaluate("document.querySelector('.reader-rewritten a[href=\"https://example.com/post\"]') && document.querySelector('.reader-rewritten a[href=\"https://example.com/a_(b)\"]') && document.querySelector('.reader-rewritten img').src.startsWith('blob:')"), "Links and proxied images must render correctly.");
     assert(await evaluate("document.querySelector('.reader-rewritten a[href=\"https://example.com/post\"]').textContent === '原文证据' && !document.querySelector('.ai-toggle').disabled"), "Rewrite must hide raw URL labels and enable AI.");
     const toolbarButtons = await evaluate("[...document.querySelectorAll('.reader-toolbar-actions button')].map(button => ({ icon: Boolean(button.querySelector('svg')), width: button.getBoundingClientRect().width, height: button.getBoundingClientRect().height, radius: getComputedStyle(button).borderRadius, border: getComputedStyle(button).borderTopWidth, background: getComputedStyle(button).backgroundColor }))");
-    assert(toolbarButtons.every((button) => button.icon && button.width === 34 && button.height === 34 && button.radius === "50%" && Number.parseFloat(button.border) > 0 && button.background !== "rgba(0, 0, 0, 0)"), `Toolbar icons must share bounded circular paper surfaces: ${JSON.stringify(toolbarButtons)}`);
+    assert(toolbarButtons.every((button) => button.icon && button.width === 34 && button.height === 34 && button.radius === "4px" && Number.parseFloat(button.border) > 0 && button.background !== "rgba(0, 0, 0, 0)"), `Toolbar icons must share the shared light controls: ${JSON.stringify(toolbarButtons)}`);
     assert(await evaluate("(() => { const tag=document.querySelector('.reader-rewritten .tag');const base=tag?.parentElement.querySelector('.base');return tag?.textContent.includes('(7)') && tag.textContent.includes('(8)') && tag.getBoundingClientRect().left >= base.getBoundingClientRect().right; })()"), "Explicit equation tags must survive without overlapping the formula body.");
     assert(await evaluate("document.querySelector('.reader-rewritten ol')?.start===3 && document.querySelector('.reader-rewritten ol > li > ul > li')?.textContent==='内层' && document.querySelectorAll('.reader-rewritten tbody td').length===2 && document.querySelectorAll('.reader-rewritten blockquote p').length===2"), "Nested lists, table cells and multi-paragraph quotes must survive the unified grammar.");
     await evaluate("document.fonts.ready.then(()=>new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))");

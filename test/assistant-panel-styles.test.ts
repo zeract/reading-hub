@@ -9,7 +9,7 @@ describe("assistant panel minimization", () => {
     expect(styles).toContain(".reader-ai-panel.is-minimized { display: none; }");
     expect(styles).toContain(".assistant-launcher { position: absolute;");
     expect(styles).toContain("right: 20px; bottom: 20px;");
-    expect(styles).toContain("border-radius: 50%;");
+    expect(styles).toMatch(/\.assistant-launcher\s*\{[^}]*border-radius:\s*var\(--control-radius\)/);
     expect(styles).toContain(".assistant-header-actions { display: flex;");
   });
 

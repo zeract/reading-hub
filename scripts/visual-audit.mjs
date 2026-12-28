@@ -27,10 +27,14 @@ const viewports = [
   { name: "compact", width: 1024, height: 768, zoom: 1 },
   { name: "default", width: 1280, height: 800, zoom: 1 },
   { name: "wide-large-text", width: 1440, height: 900, zoom: 1.25 },
-  { name: "ultra-wide", width: 1720, height: 960, zoom: 1 }
+  { name: "ultra-wide", width: 1720, height: 960, zoom: 1 },
+  // Reader preferences affect the article independently of Chromium zoom.
+  { name: "reader-large", width: 1280, height: 800, zoom: 1, fontScale: 1.25 },
+  { name: "reader-compact", width: 1720, height: 960, zoom: 1, preset: "compact" },
+  { name: "reader-compact-large", width: 1024, height: 768, zoom: 1, preset: "compact", fontScale: 1.25 }
 ];
 
-function page(mathJaxSvg) {
+function page(mathJaxSvg, { preset = "reading", fontScale = 1 }) {
   const largeImage = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='1800' height='900'><rect width='100%' height='100%' fill='#d6cec0'/><text x='70' y='160' fill='#1b1b17' font-size='96'>Reading Hub visual fixture</text></svg>");
   const previewItems = Array.from({ length: 10 }, (_value, index) => `<div role="listitem"><strong>这是一个用于测试预览弹窗标题截断的非常长条目名称 ${index + 1}，不应造成横向滚动</strong><span>https://example.com/a-very-long-preview-entry-${index + 1}-that-must-stay-within-the-dialog-width</span></div>`).join("");
   const formula = (id, tex, tag) => `<span class="katex-display" data-reader-equation="true" id="${id}"><span class="reader-equation"><span class="reader-equation__viewport"><span class="reader-equation__content">${katex.renderToString(tex, { displayMode: false, throwOnError: true, strict: "ignore" })}</span></span>${tag ? `<span class="reader-equation__tag">(${tag})</span>` : ""}</span></span>`;
@@ -38,8 +42,9 @@ function page(mathJaxSvg) {
     q_i &= \frac{x_i}{y_i}\\
     z_i &= q_i + 1
   \end{aligned}`, "13");
+  // Exercise horizontal scrolling even at 16px in the widest reading column.
   const wideFormula = formula("formula-wide", String.raw`\begin{aligned}
-    W_3\bigl(\operatorname{SiTU}(W_1x;\beta_1)\odot\operatorname{softcap}(W_2x;\beta_2)\bigr)
+    \operatorname{softmax}(W_4 x + b_4) + W_3\bigl(\operatorname{SiTU}(W_1x;\beta_1)\odot\operatorname{softcap}(W_2x;\beta_2)\bigr)
       &+ \sum_{i=1}^{n}\frac{\alpha_i\,\underbrace{x_i}_{\text{long scientific expression}}}{\sqrt{1+\lambda_i^2}}\\
       &+ \frac{\prod_{j=1}^{m}(a_j+b_j+c_j+d_j+e_j+f_j+g_j+h_j)}{\sum_{k=1}^{m}(u_k+v_k+w_k)}
   \end{aligned}`, "14");
@@ -49,10 +54,10 @@ function page(mathJaxSvg) {
   // scrolling and 125%-zoom regressions without obscuring the reader fixture.
   const collectionScopeFixture = `<section class="dialog" id="collection-dialog" style="visibility:hidden;position:fixed;left:16px;top:16px"><form class="source-settings-form"><fieldset class="source-collection-scope" id="collection-scope"><legend>文章收集范围</legend><p class="source-settings-note">文章分类只采用 Feed 或公开归档中已声明的标签；不会根据标题猜测。</p><div class="source-collection-scope__heading"><strong>文章分类</strong><button type="button">读取可用分类</button></div><div class="facet-options" id="collection-facet-options"><label class="facet-option"><input type="checkbox" checked><span>Machine Learning and long scientific systems label</span><em>1,200 篇</em></label><label class="facet-option"><input type="checkbox"><span>系统与性能优化</span><em>682 篇</em></label><label class="facet-option"><input type="checkbox"><span>AI 工程</span><em>435 篇</em></label><label class="facet-option"><input type="checkbox"><span>分布式训练</span><em>221 篇</em></label><label class="facet-option"><input type="checkbox"><span>数据科学</span><em>128 篇</em></label><label class="facet-option"><input type="checkbox"><span>Rust</span><em>83 篇</em></label><label class="facet-option"><input type="checkbox"><span>GPU</span><em>71 篇</em></label><label class="facet-option"><input type="checkbox"><span>其它长分类名称</span><em>50 篇</em></label></div><div class="history-options" id="collection-history-options"><strong>历史文章</strong><label><input type="radio" name="history" checked>只收集当前 Feed（默认）</label><label><input type="radio" name="history">按所选分类补充公开历史</label><label><input type="radio" name="history">补充全部公开历史（不筛选分类）</label><label class="history-limit">最多导入<select><option>100 篇</option></select></label></div></fieldset></form></section>`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${katexCss}\n${css}</style></head><body>
-    <main class="shell" id="shell"><header class="app-titlebar" id="app-titlebar"><div class="app-titlebar-actions"><button class="app-titlebar-button" aria-label="收起来源"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16M12.5 9h4"/></svg></button><button class="app-titlebar-button" aria-label="刷新"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 1.1 4M20 5v6h-6"/></svg></button><button class="app-titlebar-button app-titlebar-add" aria-label="添加来源"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div></header><aside class="sidebar" id="source-sidebar"><nav class="library-nav" id="library-nav"><div class="section-title" id="library-heading">阅读</div><button class="library-filter selected"><span><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>今日</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>未读</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.8-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z"/></svg>收藏</span><em>6</em></button></nav><section class="source-section"><div class="section-title" id="source-heading">来源 <span>12</span></div><div class="source-list"><section class="source-group"><button class="source-group-heading"><span class="source-group-label"><svg viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><svg class="folder-icon" viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.7 2H20.5v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg><span>网页与订阅</span></span><em>2</em></button><button class="source-filter selected"><span class="source-icon source-icon--rss"><span class="source-icon-initial">测</span></span><span class="source-title">测试来源名称应仅显示一行</span></button></section></div></section><footer class="sidebar-footer"><button class="sidebar-settings-button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></svg><span>设置</span></button></footer></aside><section class="timeline" id="entry-timeline"><header><h1>一个特别长的测试来源名称</h1><span class="count">12 篇内容</span></header><form class="entry-search" id="entry-search" role="search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4.25 4.25"/></svg><input type="search" value="a long keyword query that should stay inside the source timeline" aria-label="搜索测试来源中的帖子"><button type="button" class="entry-search-clear" aria-label="清除关键词">×</button></form><div class="entry-list"><article class="entry-card selected"><button class="entry-main"><div class="entry-copy"><h2>这是一个在窄窗口和大字号下仍必须限制为两行显示的非常长的文章标题测试样例</h2><p class="summary">这是用于验证文章摘要在时间线卡片内会随可用列宽安全截断的长文本；它不能越过卡片边界，也不能无限增高，而应在两行之后明确以省略效果收束，保持列表浏览时的视觉节奏和可读性。</p><p class="entry-source"><span class="entry-attribution">用于检查截断的超长来源名称 · 合成作者与版权归属信息</span> <span class="entry-date">收集于 2026年11月18日</span></p></div></button></article><article class="entry-card"><button class="entry-main"><div class="entry-copy"><h2>另一篇待读文章</h2><p class="entry-source"><span class="entry-attribution">测试来源</span> <span class="entry-date">昨天</span></p></div></button></article></div></section>
-    <section class="reader-view reader--scientific" data-reader-preset="reading" style="--reader-font-scale: 1">
+    <main class="shell" id="shell"><header class="app-titlebar" id="app-titlebar"><div class="app-titlebar-actions"><button class="app-titlebar-button" aria-label="收起来源"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M9 4v16M12.5 9h4"/></svg></button><button class="app-titlebar-button" aria-label="刷新"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 1.1 4M20 5v6h-6"/></svg></button><button class="app-titlebar-button app-titlebar-add" aria-label="添加来源"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div></header><aside class="sidebar" id="source-sidebar"><nav class="library-nav" id="library-nav"><div class="section-title" id="library-heading">阅读</div><button class="library-filter selected"><span><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>今日</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>未读</span></button><button class="library-filter"><span><svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.8-5.4 2.8 1-6.1-4.4-4.3 6.1-.9Z"/></svg>收藏</span><em>6</em></button></nav><section class="source-section"><div class="section-title" id="source-heading">来源 <span>12</span></div><div class="source-list"><section class="source-group"><button class="source-group-heading"><span class="source-group-label"><svg viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"/></svg><svg class="folder-icon" viewBox="0 0 24 24"><path d="M3.5 7.5h6l1.7 2H20.5v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg><span>网页与订阅</span></span><em>2</em></button><button class="source-filter selected"><span class="source-icon"><span class="source-icon-initial">测</span></span><span class="source-title">测试来源名称应仅显示一行</span></button></section></div></section><footer class="sidebar-footer"><button class="sidebar-settings-button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></svg><span>设置</span></button></footer></aside><section class="timeline" id="entry-timeline"><header><h1>一个特别长的测试来源名称</h1><span class="count">12 篇内容</span></header><form class="entry-search" id="entry-search" role="search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4.25 4.25"/></svg><input type="search" value="a long keyword query that should stay inside the source timeline" aria-label="搜索测试来源中的帖子"><button type="button" class="entry-search-clear" aria-label="清除关键词">×</button></form><div class="entry-list"><article class="entry-card selected"><button class="entry-main"><div class="entry-copy"><h2>这是一个在窄窗口和大字号下仍必须限制为两行显示的非常长的文章标题测试样例</h2><p class="summary">这是用于验证文章摘要在时间线卡片内会随可用列宽安全截断的长文本；它不能越过卡片边界，也不能无限增高，而应在两行之后明确以省略效果收束，保持列表浏览时的视觉节奏和可读性。</p><p class="entry-source"><span class="entry-attribution">用于检查截断的超长来源名称 · 合成作者与版权归属信息</span> <span class="entry-date">收集于 2026年11月18日</span></p></div></button></article><article class="entry-card"><button class="entry-main"><div class="entry-copy"><h2>另一篇待读文章</h2><p class="entry-source"><span class="entry-attribution">测试来源</span> <span class="entry-date">昨天</span></p></div></button></article></div></section>
+    <section class="reader-view reader--scientific" data-reader-preset="${preset}" style="--reader-font-scale: ${fontScale}">
       <header class="reader-toolbar"><div class="reader-version-tabs" role="tablist" aria-label="阅读版本"><button role="tab" aria-selected="true">原文</button><button role="tab" aria-selected="false">中文改写</button></div><div class="reader-toolbar-center"><div class="reader-toolbar-settings"><div class="reader-language-switcher" id="reader-language-switcher"><button>English</button><button class="selected">中文</button></div></div></div><div class="reader-toolbar-actions"><button class="toolbar-icon-button favorite-button is-favorite">★</button><button class="toolbar-icon-button ai-toggle">✦</button><button class="toolbar-icon-button reader-focus-toggle" aria-pressed="false">⛶</button><button class="toolbar-icon-button external-button">↗</button></div></header>
-      <div class="reader-workspace reader-workspace--assistant"><div class="reader-scroll"><article class="reader-article"><header><p class="eyebrow">视觉回归夹具</p><h1>中文长标题与数学公式布局</h1></header><aside class="reader-content-notice" id="feed-summary-notice">正在显示订阅 Feed 提供的内容摘要。原页受 robots 限制，完整原文可在浏览器中打开。</aside><div class="article-body">
+      <div class="reader-workspace reader-workspace--assistant"><div class="reader-scroll"><article class="reader-article"><header><p class="reader-byline"><span>视觉回归夹具</span><span>作者 · 2026-12-28</span></p><h1>中文长标题与数学公式布局</h1></header><aside class="reader-content-notice" id="feed-summary-notice">正在显示订阅 Feed 提供的内容摘要。原页受 robots 限制，完整原文可在浏览器中打开。</aside><div class="article-body">
         <p>这段内容用于检查文字、图片、表格和公式编号在不同窗口与字号下不会错误重叠或撑破阅读列。</p>
         ${normalFormula}
         ${wideFormula}
@@ -61,6 +66,8 @@ function page(mathJaxSvg) {
         <figure id="embedded-chart-fallback"><p>Tokenizer benchmark charts</p><figcaption><a href="https://example.com/article">在原文中查看</a></figcaption></figure>
         <img id="fixture-image" src="${largeImage}" alt="large fixture" />
         <table><thead><tr><th>来源</th><th>状态</th></tr></thead><tbody><tr><td>OpenAlex</td><td>正常</td></tr></tbody></table>
+        <table id="wide-reader-table"><tbody><tr>${"<td>数据列</td>".repeat(10)}</tr></tbody></table>
+        <pre id="wide-reader-code"><code>${"read_next_block(); ".repeat(12)}</code></pre>
       </div></article></div><div class="reader-selection-underlines" aria-hidden="true"><span id="selection-underline" style="left: 58vw; top: 302px; width: 124px"></span></div><section class="reader-selection-toolbar" id="selection-toolbar" style="left: 58vw; top: 308px"><button>翻译</button><button>解释</button><button>提问</button><button>×</button></section><aside class="selection-assistant-card" id="selection-card" data-placement="below" style="left: 56vw; top: 356px; width: min(330px,calc(100vw - 32px)); max-height: 250px"><header><div><p>解释所选文字</p><strong>本机 Codex</strong></div><button>×</button></header><blockquote>“这段选中的文章文字会保留在就地回答旁边。”</blockquote><div class="selection-assistant-answer"><p>这是一个和正文紧邻的流式回答卡片，长内容将在卡片内滚动。</p><pre class="ai-code-block" id="selection-card-code"><code>selection_answer_must_not_expand_the_reading_workspace_0123456789</code></pre></div></aside><aside class="reader-ai-panel" id="assistant-panel"><header><div><strong>AI 学习助手</strong><p>提问时才会发送文章摘录。</p></div><div class="assistant-header-actions"><button class="panel-icon-button">−</button><button class="panel-icon-button">×</button></div></header><div class="ai-messages"><div class="ai-message" id="assistant-markdown"><strong>AI</strong><div class="ai-message-content ai-markdown"><h2 class="ai-markdown-heading">推导摘要</h2><p class="ai-markdown-paragraph">这是一段 <strong>Markdown</strong> 回答。</p><ul class="ai-markdown-list"><li>列表项</li><li><code class="ai-inline-code">inline_code</code></li></ul><pre class="ai-code-block" id="assistant-code"><code>very_long_identifier_that_must_scroll_instead_of_overflowing_the_assistant_sidebar_0123456789</code></pre><div class="ai-table-wrap"><table><thead><tr><th>方法</th><th>复杂度</th></tr></thead><tbody><tr><td>线性</td><td>O(n)</td></tr></tbody></table></div></div></div></div><form class="ai-question"><label>向文章提问</label><textarea>这个公式表达什么？</textarea><button class="primary">发送问题</button></form></aside></div>
     </section></main><dialog class="modal-surface modal-backdrop" style="visibility:hidden" aria-hidden="true"><section class="dialog dialog--preview" id="preview-dialog"><header><h2>确认来源</h2><button>×</button></header><div class="preview-dialog__body" id="preview-dialog-body"><p class="dialog-intro"><strong class="preview-source-title">一个特别长的来源名称，用于验证预览弹窗不会因为名称而出现横向滚动</strong></p><div class="preview-list preview-list--source" role="list">${previewItems}</div></div><div class="dialog-actions dialog-actions--fixed" id="preview-dialog-actions"><button>取消</button><button class="primary">保存来源</button></div></section></dialog>${collectionScopeFixture}<dialog class="modal-surface reader-image-lightbox" id="image-lightbox"><section class="reader-image-lightbox__frame"><button class="reader-image-lightbox__close">×</button><img id="lightbox-image" src="${largeImage}" alt="large fixture preview" /></section></dialog><div style="position:fixed;visibility:hidden;pointer-events:none" aria-hidden="true"><div class="settings-actions" id="settings-control-fixture"><button>取消</button><button class="primary">保存设置</button><button class="danger">移除</button></div></div></body></html>`;
 }
@@ -77,9 +84,13 @@ function overlaps(a, b) {
 async function auditViewport(window, viewport, mathJaxSvg) {
   window.setSize(viewport.width, viewport.height);
   window.webContents.setZoomFactor(viewport.zoom);
-  await writeFile(fixturePath, page(mathJaxSvg));
+  await writeFile(fixturePath, page(mathJaxSvg, viewport));
   await window.loadFile(fixturePath);
-  await window.webContents.executeJavaScript(`document.fonts.load('19px "Zhuque Fangsong"', "中文阅读").then(async fonts => { if (fonts.length !== 1 || fonts[0].status !== "loaded") throw new Error("Bundled Chinese font did not load"); await document.fonts.ready; await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); })`);
+  await window.webContents.executeJavaScript(`document.fonts.load('17px "Noto Serif SC"', "中文阅读").then(async fonts => {
+    if (fonts.length !== 1 || fonts[0].status !== "loaded" || fonts[0].weight !== "200 900") throw new Error("Bundled variable Chinese font did not load");
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })`);
   const geometry = await window.webContents.executeJavaScript(`(() => { try { return (${() => {
     const rect = (selector) => {
       const element = document.querySelector(selector);
@@ -151,9 +162,24 @@ async function auditViewport(window, viewport, mathJaxSvg) {
       typography: (() => {
         const title = document.querySelector('.reader-article > header > h1');
         const body = document.querySelector('.article-body');
-        return title && body ? {
+        const scroll = document.querySelector('.reader-scroll');
+        const shortRow = body?.querySelector('table tr');
+        const table = document.querySelector('#wide-reader-table');
+        const code = document.querySelector('#wide-reader-code');
+        return title && body && scroll && article ? {
+          availableWidth: scroll.clientWidth,
+          overflow: scroll.scrollWidth > scroll.clientWidth + 1,
+          articleWidth: article.getBoundingClientRect().width,
+          shortRowWidth: shortRow?.getBoundingClientRect().width,
+          tableScroll: table.scrollWidth > table.clientWidth,
+          codeScroll: code.scrollWidth > code.clientWidth,
+          codeBackground: getComputedStyle(code).backgroundColor,
+          background: getComputedStyle(document.querySelector('.reader-view')).backgroundColor,
+          color: getComputedStyle(body).color,
           titleFontSize: Number.parseFloat(getComputedStyle(title).fontSize),
-          bodyFontSize: Number.parseFloat(getComputedStyle(body).fontSize)
+          titleLineHeight: Number.parseFloat(getComputedStyle(title).lineHeight),
+          bodyFontSize: Number.parseFloat(getComputedStyle(body).fontSize),
+          bodyLineHeight: Number.parseFloat(getComputedStyle(body).lineHeight)
         } : undefined;
       })(),
       timelineSummary: (() => {
@@ -165,6 +191,7 @@ async function auditViewport(window, viewport, mathJaxSvg) {
           left: summaryRect.left,
           right: summaryRect.right,
           height: summaryRect.height,
+          lineHeight: Number.parseFloat(getComputedStyle(summary).lineHeight),
           scrollHeight: summary.scrollHeight,
           clientHeight: summary.clientHeight,
           copyRight: copyRect.right
@@ -375,7 +402,8 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         };
         return {
           primary: ['.ai-question .primary', '.dialog-actions .primary', '#settings-control-fixture .primary'].map(inspect),
-          headings: ['.timeline h1', '.entry-card h2', '.dialog h2', '.reader-ai-panel > header strong'].map(inspect),
+          reading: ['.library-filter', '.source-title', '.timeline h1', '.entry-card h2', '.summary', '.dialog h2', '.reader-ai-panel > header strong', '#assistant-markdown .ai-message-content'].map(inspect),
+          assistantCode: inspect('#assistant-markdown .ai-code-block'),
           article: inspect('.article-body'),
           inlineStrong: (() => { const style = getComputedStyle(document.querySelector('#assistant-markdown .ai-markdown-paragraph strong')); return { display: style.display, transform: style.textTransform, size: style.fontSize }; })()
         };
@@ -387,12 +415,16 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         const selectedEntry = document.querySelector('.entry-card.selected');
         const plainEntry = document.querySelector('.entry-card:not(.selected)');
         const selectedSource = document.querySelector('.source-filter.selected');
+        const selectedFilter = getComputedStyle(document.querySelector('.library-filter.selected'));
         const titlebarButton = document.querySelector('.app-titlebar-button');
         const readerButton = document.querySelector('.reader-toolbar .toolbar-icon-button');
         const assistantMessage = document.querySelector('.ai-message:not(.user)');
         return {
           accent: root.getPropertyValue('--accent').trim(),
           selectionAccent: root.getPropertyValue('--selection-accent').trim(),
+          filterInk: selectedFilter.color,
+          filterBackground: selectedFilter.backgroundColor,
+          surfaces: ['.sidebar', '.timeline', '.reader-toolbar', '.dialog'].map(selector => getComputedStyle(document.querySelector(selector)).backgroundColor),
           underline: underline ? getComputedStyle(underline).backgroundColor : undefined,
           cardShadow: card ? getComputedStyle(card).boxShadow : undefined,
           selectedEntry: selectedEntry ? getComputedStyle(selectedEntry).backgroundColor : undefined,
@@ -428,8 +460,21 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   if (!geometry.image || geometry.image.width > geometry.image.articleWidth + 1 || geometry.image.height > Math.min(360, viewport.height * 0.45) + 2) failures.push("图片尺寸没有受正文列约束");
   if (!geometry.embeddedChart || geometry.embeddedChart.width > geometry.embeddedChart.articleWidth + 1 || !geometry.embeddedChart.labelHeight || !geometry.embeddedChart.linkHeight) failures.push("嵌入图表的安全回退没有保持在正文列内");
   if (!geometry.feedSummaryNotice || geometry.feedSummaryNotice.left < -1 || geometry.feedSummaryNotice.right > geometry.feedSummaryNotice.articleWidth + geometry.feedSummaryNotice.left + 1 || geometry.feedSummaryNotice.width > geometry.feedSummaryNotice.articleWidth + 1 || geometry.feedSummaryNotice.height < 20) failures.push("订阅摘要提示没有受正文列约束");
-  if (!geometry.typography || geometry.typography.titleFontSize > geometry.typography.bodyFontSize * 1.75 || geometry.typography.titleFontSize < geometry.typography.bodyFontSize * 1.45) failures.push("阅读器标题与正文字号比例失衡");
-  if (!geometry.timelineSummary || geometry.timelineSummary.right > geometry.timelineSummary.copyRight + 1 || geometry.timelineSummary.height > 38 || geometry.timelineSummary.scrollHeight <= geometry.timelineSummary.clientHeight) {
+  const type = geometry.typography;
+  const narrow = type?.availableWidth <= 640;
+  const compact = viewport.preset === "compact";
+  const scale = viewport.fontScale ?? 1;
+  const bodySize = (compact ? (narrow ? 15 : 16) : (narrow ? 15.5 : 17)) * scale;
+  const titleSize = (narrow ? 23.2 : 31.2) * scale * (compact ? .9 : 1);
+  const leading = compact ? 1.7 : (narrow ? 1.78 : 1.85);
+  const matchesPixels = (value, expected) => Math.abs(value - expected) <= .05;
+  if (!type || type.overflow || Math.abs(type.articleWidth - Math.min(732, type.availableWidth - (narrow ? 35.2 : 48))) > 1) failures.push("阅读列宽度或边距异常");
+  if (!type || type.background !== "rgb(255, 255, 255)" || type.color !== "rgb(17, 17, 17)") failures.push("阅读器底色或正文颜色异常");
+  if (!type?.tableScroll || (!narrow && !(type.shortRowWidth >= type.articleWidth - 2))) failures.push("常规表格未铺满宽栏或宽表格无法独立滚动");
+  if (!type?.codeScroll || type.codeBackground !== "rgb(247, 247, 247)") failures.push("超宽代码未在浅色代码块内独立滚动");
+  if (!type || !matchesPixels(type.titleFontSize, titleSize) || !matchesPixels(type.titleLineHeight, titleSize * 1.38)
+    || !matchesPixels(type.bodyFontSize, bodySize) || !matchesPixels(type.bodyLineHeight, bodySize * leading)) failures.push("阅读器标题或正文字号、行高与当前栏宽和偏好不符");
+  if (!geometry.timelineSummary || geometry.timelineSummary.right > geometry.timelineSummary.copyRight + 1 || Math.abs(geometry.timelineSummary.height - 2 * geometry.timelineSummary.lineHeight) > 1 || geometry.timelineSummary.scrollHeight <= geometry.timelineSummary.clientHeight) {
     failures.push("时间线摘要没有在卡片宽度内截断为两行");
   }
   if (!geometry.entryMetadata) failures.push("文章目录的长来源信息挤压日期或脱离摘要下方");
@@ -488,16 +533,23 @@ async function auditViewport(window, viewport, mathJaxSvg) {
     failures.push("全屏时顶部按钮没有随 macOS 交通灯隐藏而左移");
   }
   if (!geometry.sourceList || geometry.sourceList.rowHeight > 40 || geometry.sourceList.titleHeight > 21 || Math.abs(geometry.sourceList.icon.width - 18) > 1 || Math.abs(geometry.sourceList.folder.width - 13) > 1 || Math.abs(geometry.sourceList.sourceFontSize - geometry.sourceList.groupFontSize) > .1 || Math.abs(geometry.sourceList.libraryFontSize - geometry.sourceList.groupFontSize) > .1 || geometry.sourceList.libraryHeadingBottom > geometry.sourceList.libraryFilterTop + 1 || geometry.sourceList.sourceHeadingTop - geometry.sourceList.libraryNavBottom > 14) failures.push("来源列表的图标、字号层级或阅读分类间距异常");
-  if (!geometry.theme || geometry.theme.accent !== "#47624f" || geometry.theme.selectionAccent !== "#47624f" || !geometry.theme.underline?.includes("0.278431 0.384314 0.309804") || !geometry.theme.cardShadow?.includes("rgba(31, 39, 31, 0.12)") || geometry.theme.selectedEntry !== "rgb(228, 235, 226)" || geometry.theme.selectedSource !== "rgb(228, 235, 226)") {
-    failures.push("暖纸鼠尾草绿选中状态、划词状态或浮层层级未保持一致");
+  const theme = geometry.theme;
+  const white = "rgb(255, 255, 255)";
+  if (!theme || theme.accent !== "#111" || theme.selectionAccent !== theme.accent || !theme.underline?.includes("0.0666667 0.0666667 0.0666667")
+    || !theme.cardShadow?.includes("rgba(0, 0, 0, 0.12)") || theme.selectedEntry !== "rgb(231, 231, 231)" || theme.selectedSource !== theme.selectedEntry
+    || theme.filterInk !== white || theme.filterBackground !== "rgb(17, 17, 17)"
+    || theme.surfaces.some((color, i) => color !== (i === 0 ? "rgb(250, 250, 250)" : white))) {
+    failures.push("浅色界面、导航选中状态、划词状态或浮层层级未保持一致");
   }
-  if (!geometry.theme || geometry.theme.plainEntryRadius !== "0px" || geometry.theme.selectedEntryShadow !== "none" || geometry.theme.titlebarButtonRadius !== "50%" || geometry.theme.readerButtonRadius !== "50%" || geometry.theme.assistantMessageBackground !== "rgba(0, 0, 0, 0)") {
-    failures.push("文章目录、圆形工具栏或 AI 回答仍带有过重的卡片外观");
+  if (!theme || theme.plainEntryRadius !== "0px" || theme.selectedEntryShadow !== "none" || theme.titlebarButtonRadius !== "4px" || theme.readerButtonRadius !== theme.titlebarButtonRadius || theme.assistantMessageBackground !== "rgba(0, 0, 0, 0)") {
+    failures.push("文章目录、工具栏或 AI 回答的表面样式不一致");
   }
   const primaryControls = geometry.controls?.primary || [];
   if (primaryControls.length !== 3 || primaryControls.some((control) => !control || control.minHeight < 32)
     || ['font', 'size', 'weight', 'radius', 'background'].some((property) => new Set(primaryControls.map((control) => control?.[property])).size !== 1)
-    || geometry.controls.headings.some((heading) => !heading || heading.font !== primaryControls[0]?.font)
+    || geometry.controls.reading.some((text) => !text || text.font !== geometry.controls.article?.font)
+    || geometry.controls.assistantCode?.background !== type?.codeBackground
+    || primaryControls[0].radius !== theme?.titlebarButtonRadius || primaryControls[0].background !== theme?.filterBackground
     || geometry.controls.article?.font === primaryControls[0]?.font) failures.push("跨面板按钮与界面字体不统一，或正文字体角色丢失");
   if (geometry.controls?.inlineStrong?.display !== 'inline' || geometry.controls.inlineStrong.transform !== 'none') failures.push("AI 正文加粗被角色标签样式污染");
   const shouldDockAssistant = geometry.viewport && geometry.viewport.width >= 1380;

@@ -28,6 +28,17 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 describe("successful reading lifecycle", () => {
+  it("keeps available metadata above the title without adding a missing author or date", async () => {
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, author: "Author", publishedAt: Date.UTC(2026, 10, 15) } });
+    await render();
+    const byline = container.querySelector(".reader-article > header > .reader-byline");
+    expect(byline?.firstElementChild?.textContent).toBe("已保存内容");
+    expect(byline?.lastElementChild?.textContent).toMatch(/^Author · 2026/);
+    expect(byline?.nextElementSibling?.textContent).toBe(article.title);
+    await render({ ...card, id: "two" });
+    expect(container.querySelector(".reader-byline")?.textContent).toBe("已保存内容");
+  });
+
   it("keeps the committed excerpt visible while one opening request recovers its original", async () => {
     let resolve!: (result: unknown) => void;
     read.mockResolvedValueOnce({kind:"article",article:{...article,contentMode:"feed_excerpt",savedAt:1,contentHtml:"<p>Local opening</p>"}})

@@ -154,7 +154,7 @@ function createWindow(): BrowserWindow {
     title: APPLICATION_NAME,
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     icon: applicationIcon(),
-    backgroundColor: "#f6f6f2",
+    backgroundColor: "#ffffff",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

@@ -476,7 +476,13 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
         {!rewriteVisible && !loading && error && <div className="reader-failure"><h1>{entry.title}</h1><p>{error}</p><div><button type="button" className="primary-action" onClick={() => void loadArticle()}>重试</button><button type="button" onClick={openEmbedded}>在应用内打开原文</button></div></div>}
         <RewrittenArticle state={rewrite} bodyRef={articleBodyElement} bodyProps={{onErrorCapture:handleContentError,onClick:handleContentClick,onKeyDown:handleContentKeyDown,onKeyUp:captureArticleSelection,onMouseUp:captureArticleSelection}}/>
         {!rewriteVisible && !loading && article && <article key={documentId} className="reader-article" hidden={rewriteVisible} onErrorCapture={handleContentError}>
-          <header><p className="eyebrow">{source?.title || "已保存内容"}</p><h1>{article.title}</h1>{(article.author || date) && <p className="reader-byline">{article.author}{article.author && date ? " · " : ""}{date}</p>}</header>
+          <header>
+            <p className="reader-byline">
+              <span>{source?.title || "已保存内容"}</span>
+              {(article.author || date) && <span>{article.author}{article.author && date ? " · " : ""}{date}</span>}
+            </p>
+            <h1>{article.title}</h1>
+          </header>
           {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。{checkingOriginal ? "" : article.canBrowseOriginal ? "可重新读取原页。" : "可使用右上角 ↗ 查看原页。"}</span><button type="button" className="action-button" disabled={checkingOriginal} onClick={() => {
             if (!article.canBrowseOriginal) return void loadArticle(true);
             resetDocumentInteractions();

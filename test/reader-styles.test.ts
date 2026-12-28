@@ -49,44 +49,53 @@ describe("reader display-equation layout", () => {
     expect(styles).toContain(".selection-assistant-answer { min-height: 72px;");
   });
 
-  it("uses uniform circular toolbar surfaces and a filled icon for saved favorites", () => {
-    expect(styles).toMatch(/\.app-titlebar-button,\s*\.reader-toolbar\s+\.toolbar-icon-button,\s*\.notice-close\s*\{[^}]*border-radius:\s*50%;[^}]*background:\s*var\(--paper-bright\)/s);
-    expect(styles).toMatch(/\.reader-toolbar\s+\.toolbar-icon-button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--accent-wash\);[^}]*color:\s*var\(--accent-deep\)/s);
+  it("uses uniform toolbar surfaces and a filled icon for saved favorites", () => {
+    expect(styles).toMatch(/\.app-titlebar-button,\s*\.reader-toolbar\s+\.toolbar-icon-button,\s*\.notice-close\s*\{[^}]*border-radius:\s*var\(--control-radius\);[^}]*background:\s*var\(--paper-bright\)/s);
+    expect(styles).toMatch(/\.reader-toolbar\s+\.toolbar-icon-button\[aria-pressed="true"\]\s*\{[^}]*background:\s*var\(--accent-wash\);[^}]*color:\s*var\(--accent\)/s);
     expect(styles).toContain('.reader-toolbar .favorite-button.is-favorite svg { fill: currentColor; }');
-    expect(styles).toContain('--font-reading: "Zhuque Fangsong",Georgia,');
-    expect(styles).toContain('unicode-range: U+2E80-303F');
+  });
+
+  it("serves the reader's Chinese face locally and prefers Palatino for Latin text", () => {
+    expect(styles).toMatch(/--font-reading: Palatino,[^;]*"Noto Serif SC"[^;]*,serif;/);
+    expect(styles).toMatch(/@font-face\s*\{[^}]*font-family: "Noto Serif SC";[^}]*url\("\.\/fonts\/NotoSerifSC\.ttf"\)[^}]*font-weight: 200 900;/);
+    expect(styles).not.toMatch(/@import\b|url\(["']?https?:/i);
   });
 
   it("visually identifies a locally supplied feed summary without presenting it as full-page content", () => {
     expect(styles).toMatch(/\.reader-content-notice\s*\{[^}]*border-left:\s*3px\s+solid\s+var\(--accent\);[^}]*background:\s*var\(--selection-surface\)/s);
   });
 
-  it("keeps the article title proportional to the adjustable body size", () => {
-    expect(styles).toMatch(/\.reader-article h1\s*\{[^}]*font-size:\s*1\.52em;[^}]*line-height:\s*1\.42/s);
-    expect(styles).not.toContain(".reader-article h1 { margin: 0; color: var(--ink); font-family: \"Iowan Old Style\",\"Songti SC\",\"STSong\",Georgia,serif; font-size: clamp(32px,3.8vw,51px);");
+  it("adapts the title and prose to the reading pane and uses the same width for offscreen estimates", () => {
+    expect(styles).toMatch(/\.reader-scroll\s*\{[^}]*container-type: inline-size;/);
+    expect(styles).toMatch(/@container \(max-width: 640px\)\s*\{\s*\.reader-article\s*\{[^}]*--reader-title-size:[^}]*--reader-base-size:/);
+    expect(styles).toContain("width: var(--reader-column);");
+    expect(styles).toContain("var(--reader-text-width) / var(--reader-column)");
   });
 
   it("keeps publisher language switching compact and bounded inside the reader toolbar", () => {
     expect(styles).toMatch(/\.reader-toolbar-settings\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;[^}]*justify-content:\s*center/s);
     expect(styles).toMatch(/\.reader-language-switcher\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow:\s*hidden/s);
     expect(styles).toMatch(/\.reader-language-switcher button\s*\{[^}]*max-width:\s*7\.5em;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap/s);
-    expect(styles).toMatch(/\.reader-language-switcher button\.selected\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--accent-ink\)/s);
+    expect(styles).toMatch(/\.reader-language-switcher button\.selected\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--accent\)/s);
   });
 
-  it("uses warm paper and a restrained sage palette for selection and local reader actions", () => {
-    expect(styles).toContain("--paper: #f7f4ee;");
-    expect(styles).toContain("--accent: #47624f;");
-    expect(styles).toContain("--selection-surface: #e4ebe2;");
+  it("uses the same neutral surfaces and serif hierarchy for navigation, settings and reading", () => {
+    expect(styles).toContain("--paper: #fafafa;");
+    expect(styles).toContain("--accent: var(--ink);");
+    expect(styles).toContain("--selection-surface: #e7e7e7;");
     expect(styles).toContain('--font-ui: -apple-system,BlinkMacSystemFont,');
     expect(styles).toMatch(/\.entry-card\.selected,\s*\.entry-card\.selected:hover\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--ink\)/s);
-    expect(styles).toMatch(/\.source-filter\.selected\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--accent-ink\)/s);
+    expect(styles).toMatch(/\.source-filter\.selected\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--accent\)/s);
     expect(styles).toMatch(/\.library-filter\.selected\s*\{[^}]*background:\s*var\(--selection-surface-strong\)/s);
     expect(styles).toContain(".reader-selection-underlines span { position: fixed; height: 1px; background: color-mix(in srgb,var(--accent) 65%,transparent);");
     expect(styles).toMatch(/\.selection-assistant-card\s*\{[^}]*border-radius:\s*var\(--card-radius\);[^}]*box-shadow:\s*0\s+16px\s+38px\s+var\(--shadow\)/s);
     expect(styles).toMatch(/\.selection-assistant-card\[data-intent="translate"\]\s*>\s*header\s+p\s*\{[^}]*color:\s*var\(--danger\)/s);
-    expect(styles).not.toContain("#dc3c22");
-    expect(styles).not.toContain("#d9ed72");
-    expect(styles).not.toContain("#c7dd65");
+    expect(styles).toContain("--ink: #111;");
+    expect(styles).toContain("--paper-bright: #fff;");
+    expect(styles).toContain("--control-radius: 4px;");
+    for (const selector of [".entry-card h2", ".settings-content h1", ".dialog h2", ".reader-ai-panel > header strong", ".ai-message-content"]) {
+      expect(styles.split(selector + " {")[1]?.split("}")[0]).toContain("var(--font-reading)");
+    }
   });
 
   it("supports a reader-only view while keeping source rows intentionally compact", () => {
@@ -105,9 +114,9 @@ describe("reader display-equation layout", () => {
     expect(styles).toMatch(/\.sidebar\s*\{[^}]*gap:\s*10px/s);
     expect(styles).toMatch(/\.source-section\s*\{[^}]*flex:\s*1\s+1\s+auto;[^}]*flex-direction:\s*column;[^}]*gap:\s*1px/s);
     expect(styles).toMatch(/\.section-title\s*\{[^}]*margin:\s*1px\s+8px\s+4px;[^}]*font-size:\s*11px/s);
-    expect(styles).toMatch(/\.source-group-heading\s*\{[^}]*font-size:\s*13px/s);
-    expect(styles).toMatch(/\.library-filter\s*\{[^}]*font-size:\s*13px/s);
-    expect(styles).toMatch(/\.source-title\s*\{[^}]*font-size:\s*13px/s);
+    expect(styles).toMatch(/\.source-group-heading\s*\{[^}]*font-size:\s*14px/s);
+    expect(styles).toMatch(/\.library-filter\s*\{[^}]*font-size:\s*14px/s);
+    expect(styles).toMatch(/\.source-title\s*\{[^}]*font-size:\s*14px/s);
     expect(styles).not.toContain("margin: 2px 7px -8px");
   });
 
@@ -128,6 +137,6 @@ describe("reader display-equation layout", () => {
     expect(styles).toMatch(/\.entry-card\.selected,\s*\.entry-card\.selected:hover\s*\{[^}]*background:\s*var\(--selection-surface\);[^}]*color:\s*var\(--ink\);\s*\}/s);
     expect(styles).not.toContain("box-shadow: inset 2px 0 var(--accent)");
     expect(styles).toMatch(/\.ai-message\s*\{[^}]*border-bottom:\s*1px\s+solid\s+var\(--line\);[^}]*background:\s*transparent/s);
-    expect(styles).toContain("--action-radius: 999px;");
+    expect(styles).toContain("--action-radius: var(--control-radius);");
   });
 });

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import type { Source } from "../shared/types";
-import { sourceIconKind } from "../shared/source-icon";
 
 export type AppIconName = "external" | "sidebar" | "expand" | "refresh" | "add" | "search" | "today" | "unread" | "favorite" | "folder" | "chevron-down" | "chevron-right" | "settings" | "back" | "reading" | "ai";
 
@@ -28,7 +27,6 @@ export function AppIcon({ name }: { name: AppIconName }) {
 }
 
 export function SourceIcon({ source, localOnly = false }: { source: Source; localOnly?: boolean }) {
-  const kind = sourceIconKind(source);
   const initial = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(source.title.trim())[Symbol.iterator]().next().value?.segment || "?";
   const [favicon, setFavicon] = useState<string>();
 
@@ -42,7 +40,7 @@ export function SourceIcon({ source, localOnly = false }: { source: Source; loca
     return () => { disposed = true; };
   }, [localOnly, source.id, source.url, source.kind, source.iconUrl, source.config?.sourceProvider, source.config?.rsshubPlatform]);
 
-  return <span className={`source-icon source-icon--${kind}${favicon ? " source-icon--favicon" : ""}`} aria-hidden="true">
+  return <span className={`source-icon${favicon ? " source-icon--favicon" : ""}`} aria-hidden="true">
     {favicon ? <img key={favicon} src={favicon} alt="" onError={() => {
       // A fetch can succeed while Chromium cannot decode its bytes. Keep the
       // source initial, and never let an obsolete image clear a newer response.

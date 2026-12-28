@@ -25,9 +25,9 @@ describe("application shell source controls", () => {
     expect(libraryPane).toContain('id="source-heading"');
     expect(libraryPane).toContain('className="source-group-label"');
     expect(libraryPane).toContain('<AppIcon name="folder" />');
-    expect(icons).toContain("sourceIconKind(source)");
     expect(icons).toContain("window.reader.loadSourceIcon(source.id)");
-    expect(icons).toContain('source-icon--');
+    expect(icons).toContain('source-icon--favicon');
+    expect(icons).toContain('source-icon-initial');
     expect(icons).toContain('function AppIcon({ name }');
     expect(sourceDialogs).not.toContain("RSSHub 路由");
   });
