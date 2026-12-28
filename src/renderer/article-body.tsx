@@ -28,21 +28,32 @@ function deferOffscreenProse(body: HTMLDivElement) {
   }
 }
 
-/** Both language versions use this presentation boundary and reader media hooks. */
-export function ArticleBody({ document, html = "", sourceUrl, bodyRef, ...props }: {
+type BodyContent = {
   document?: ArticleDocument;
   html?: string;
   sourceUrl?: string;
+};
+
+/** Both language versions use this presentation boundary and reader media hooks. */
+export function ArticleBody({ document, html = "", sourceUrl, bodyRef, ...props }: BodyContent & {
   bodyRef?: Ref<HTMLDivElement>;
 } & Omit<HTMLAttributes<HTMLDivElement>, "children" | "dangerouslySetInnerHTML">) {
   const body = useRef<HTMLDivElement>(null);
+  const committed = useRef<(BodyContent & { element: HTMLDivElement }) | null>(null);
   useLayoutEffect(() => {
+    // StrictMode can replay this mount after the reader has bound image
+    // observers. Replacing identical markup would detach their targets.
+    const element = body.current!;
+    const previous = committed.current;
+    if (previous?.element === element && previous.document === document &&
+        previous.html === html && previous.sourceUrl === sourceUrl) return;
+
     // Only the validated tree (or legacy sanitized HTML) survives the commit.
     // Keep the actual DOM complete for navigation, search and range selection.
     const markup = document ? articleDocumentHtml(document, true, sourceUrl) : html;
-    const element = body.current!;
     element.innerHTML = markup;
     if (markup.length >= LARGE_MARKUP_LENGTH) deferOffscreenProse(element);
+    committed.current = { element, document, html, sourceUrl };
   }, [document, html, sourceUrl]);
   useImperativeHandle(bodyRef, () => body.current!, []);
   useEffect(() => body.current ? renderReaderDiagrams(body.current) : undefined, [document, html, sourceUrl]);

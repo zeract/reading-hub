@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {blobUrls,imageResource} from "./reader-image-fixture";
 import { ReaderView } from "../src/renderer/reader-view";
+import { articleDocumentFromHtml } from "../src/main/article-document";
 import type { Entry, ReaderArticle } from "../src/shared/types";
 const card: Entry = { id: "one", sourceId: "source", url: "https://example.com/one", canonicalUrl: "https://example.com/one", title: "One", contentHash: "hash", read: true, favorite: false, createdAt: 1 };
 let root: Root, container: HTMLDivElement;
@@ -33,6 +34,37 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 describe("reader image lifetime", () => {
+  it("binds deferred figures to the mounted original and rewrite across StrictMode effect replay", async () => {
+    const url = "https://example.com/diagram.jpg";
+    const markup = `<p>前段</p><figure><div><img loading="lazy" src="${url}"></div></figure><p>后段</p>`;
+    const article: ReaderArticle = {
+      entryId: card.id, title: card.title, url: card.url, renderProfile: "standard",
+      contentHtml: "", document: articleDocumentFromHtml(markup)
+    };
+    vi.mocked(window.reader.readEntry).mockResolvedValue({ kind: "article", article });
+    window.reader.getArticleRewrite = async (_id, metadataOnly) => ({
+      entryId: card.id, jobId: "fixture", status: "complete", hasResult: true,
+      settings: { provider: "deepseek", model: "fixture", effort: "default" },
+      completedChunks: 1, totalChunks: 1, updatedAt: 1,
+      result: metadataOnly ? undefined : {
+        content: articleDocumentFromHtml(markup, "rewrite"), sourceUrl: card.url, sourceTitle: card.title,
+        provider: "deepseek", model: "fixture", sourceHash: "fixture", createdAt: 1, promptVersion: 1
+      }
+    });
+    load.mockResolvedValue(imageResource());
+    await render();
+    const currentImage = () => container.querySelector<HTMLImageElement>(".article-body figure img");
+    const selectVersion = (index: number) => act(async () => container.querySelectorAll<HTMLButtonElement>(".reader-version-tabs button")[index].click());
+    expect(currentImage()?.src).toMatch(/^blob:/);
+    await selectVersion(1);
+    expect(container.querySelector(".reader-rewritten figure img")).toBe(currentImage());
+    expect(currentImage()?.src).toMatch(/^blob:/);
+    load.mockRejectedValueOnce(new Error("[IMAGE_MISSING]"));
+    await selectVersion(0);
+    expect(container.querySelector<HTMLAnchorElement>(".reader-image-failure")?.href).toBe(card.url);
+    expect(load.mock.calls.map(([id, src]) => [id, src])).toEqual(Array(3).fill([card.id, url]));
+  });
+
   it("handles a native non-bubbling image error from sanitized HTML", async () => {
     load.mockResolvedValue(imageResource());
     await render(); await failImage(".article-body img");
