@@ -5,7 +5,7 @@ import { load } from "cheerio";
 import { articleDocumentHtml, articleDocumentImageUrls, validArticleDocument } from "../../shared/article-document";
 import { assertPublicUrl } from "../../shared/url";
 import { feedDocumentMode } from "../feed-document";
-import { isFeedDocument, isReaderSummaryContent, type Entry, type ReaderArticle } from "../../shared/types";
+import { isFeedDocument, isReaderSummaryContent, type Entry, type ReaderArticle, type ReaderOriginalAction } from "../../shared/types";
 import { acquisitionRetryAt, isAcquisitionDenied, TRANSIENT_ACQUISITION_FAILURES } from "../article-acquisition-policy";
 import type {ReaderImageResource} from '../../shared/reader-image';
 
@@ -129,11 +129,22 @@ export class ArticleStore {
     if (current?.contentMode === "feed_excerpt" || (includeSummary && !current)) return candidate.version;
   }
 
-  acquisitionState(entry: RecoveryEntry): string | undefined {
-    const row = this.db.prepare(`SELECT a.state FROM article_acquisitions a JOIN entries e ON e.id=a.entry_id
+  private acquisitionRecord(entry: RecoveryEntry) {
+    return this.db.prepare(`SELECT a.state, a.failure FROM article_acquisitions a JOIN entries e ON e.id=a.entry_id
       WHERE e.id=? AND e.source_id=? AND e.created_at=? AND e.original_url=?`)
-      .get(entry.id, entry.sourceId, entry.createdAt, entry.url) as { state: string } | undefined;
-    return row?.state;
+      .get(entry.id, entry.sourceId, entry.createdAt, entry.url) as { state: string; failure: string | null } | undefined;
+  }
+
+  acquisitionState(entry: RecoveryEntry): string | undefined {
+    return this.acquisitionRecord(entry)?.state;
+  }
+
+  /** Display hint only. The navigation and commit paths recheck the actual version. */
+  originalAction(entry: RecoveryEntry, allowInline: boolean): ReaderOriginalAction {
+    const task = this.acquisitionRecord(entry);
+    if (task?.state !== "failed" || !task.failure || !isAcquisitionDenied(task.failure)) return "refresh";
+    if (allowInline && task.failure === "http_403" && this.excerptRecoveryVersion(entry, true)) return "inline";
+    return "external";
   }
 
   stopExcerptRecovery(entry: RecoveryEntry, version: string, failure: string, includeSummary = false): void {

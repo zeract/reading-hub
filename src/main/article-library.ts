@@ -130,11 +130,23 @@ export class ArticleLibrary {
     }).catch(() => { /* Cancelled or removed. Normal sync also reconciles missing tasks. */ });
   }
 
+  private supportsInlineOriginal(entry: Entry): boolean {
+    try { return assertPublicUrl(entry.url).protocol === "https:"; }
+    catch { return false; }
+  }
+
+  async originalAction(entry: Entry, incomplete: boolean) {
+    try {
+      return await this.storage.call("originalAction", readIdentity(entry), incomplete && this.supportsInlineOriginal(entry));
+    } catch {
+      // An unavailable action hint must not hide an already readable document.
+      return "external" as const;
+    }
+  }
+
   async inlineOriginalVersion(entry: Entry) {
-    try { if (assertPublicUrl(entry.url).protocol !== "https:") return; }
-    catch { return; }
-    const { id, sourceId, createdAt, url } = entry;
-    return this.storage.call("excerptRecoveryVersion", { id, sourceId, createdAt, url }, true);
+    if (!this.supportsInlineOriginal(entry)) return;
+    return this.storage.call("excerptRecoveryVersion", readIdentity(entry), true);
   }
 
   saveInlineOriginal(entry: Entry, version: string, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {

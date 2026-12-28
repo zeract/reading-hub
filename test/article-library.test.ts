@@ -508,6 +508,22 @@ async function rejectedExcerpt(f: ReturnType<typeof fixture>, slug = "post", fai
   return saved;
 }
 
+it("offers a refresh only for retryable failures and an isolated page only for eligible fragments", async () => {
+  const f = fixture();
+  try {
+    const excerpt = await rejectedExcerpt(f);
+    expect(await f.library.originalAction(excerpt, true)).toBe("inline");
+    expect(await f.library.originalAction(excerpt, false)).toBe("external");
+    for (const failure of ["network", "robots_unavailable", "http_404", "robots_disallowed", "access_challenge"]) {
+      f.db.articles.finishAcquisition(excerpt.id, failure);
+      const expected = ["network", "robots_unavailable"].includes(failure) ? "refresh" : "external";
+      expect(await f.library.originalAction(excerpt, true)).toBe(expected);
+    }
+    expect(f.db.articles.read(excerpt.id)?.contentMode).toBe("feed_excerpt");
+    expect(f.http.getText).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
 it("serves a durable excerpt first and recovers once from a public HTML response without another Feed or render", async () => {
   const path = location(), f = fixture(path);
   let id = "";

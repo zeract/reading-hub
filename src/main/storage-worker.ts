@@ -12,7 +12,7 @@ import { checkLibraryIdentity, checkLibrarySnapshot, checkPreviewSnapshot, consu
 import { StorageFailure, storageFailureKind } from "./storage-failure";
 
 const methods = new Set<keyof ArticleStore>([
-  "read", "save", "documentVersion", "commitRead", "releaseAttempt", "finishAttempt", "acquisitionState", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
+  "read", "save", "documentVersion", "commitRead", "releaseAttempt", "finishAttempt", "acquisitionState", "originalAction", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
   "imageReferrer", "image", "imageBytes", "hasImage", "saveImage", "enqueue", "reconcileSource", "retryAuthentication",
   "recover", "pendingMedia", "nextAcquisition", "nextAcquisitionRetry", "beginMedia", "beginAcquisition",
   "finishAcquisition", "finishMedia", "retryTransient"
@@ -24,7 +24,7 @@ let preview = startup;
 let pendingRecheck: string | undefined;
 let storageFault = false;
 let pendingPreparation: LibrarySnapshot | undefined;
-const previewMethods = new Set(["read", "imageBytes", "excerptRecoveryVersion", "rewrite:get",
+const previewMethods = new Set(["read", "imageBytes", "originalAction", "excerptRecoveryVersion", "rewrite:get",
   ...libraryQueries.map(name => "query:" + name)]);
 let queue = Promise.resolve();
 async function openServingDatabase(): Promise<ReadingDatabase> {

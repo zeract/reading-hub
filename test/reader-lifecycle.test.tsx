@@ -69,19 +69,80 @@ describe("successful reading lifecycle", () => {
     expect(container.textContent).not.toContain("Loaded article content");
   });
 
-  it.each(["feed_body", "feed_summary", "feed_excerpt"])("lets a %s fallback return to the original after a user retry", async (contentMode) => {
-    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode } });
+  it.each(["feed_body", "feed_summary", "feed_excerpt"])("offers one manual refresh for a retryable %s and labels only missing content", async (contentMode) => {
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode, originalAction: "refresh" } });
     await render();
-    const notice = container.querySelector(".reader-content-notice")!;
-    expect(notice.textContent).toContain("正在显示订阅 Feed 提供的");
-    expect(notice.textContent).not.toMatch(/未被自动读取|不允许自动读取|完整原文/);
+    const notice = container.querySelector(".reader-content-notice");
+    if (contentMode === "feed_body") expect(notice).toBeNull();
+    else expect(notice?.textContent).toContain(contentMode === "feed_excerpt" ? "节选" : "摘要");
+    expect(container.textContent).not.toMatch(/Feed|自动读取|订阅|完整原文/);
+    const parent = contentMode === "feed_body" ? container.querySelector(".reader-toolbar") : notice;
+    const retry = parent?.querySelector<HTMLButtonElement>('[aria-label="重新读取原页"]');
+    expect(retry).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(1);
-    await act(async () => notice.querySelector<HTMLButtonElement>("button")!.click());
+    await act(async () => retry!.click());
     expect(read).toHaveBeenCalledTimes(2);
     expect(read.mock.calls[1][2]).toBe(true);
     expect(read.mock.calls[1][1]).not.toBe(read.mock.calls[0][1]);
     expect(container.querySelector(".reader-content-notice")).toBeNull();
+    expect(container.querySelector('[aria-label="重新读取原页"]')).toBeNull();
     expect(container.textContent).toContain("Loaded article content");
+  });
+
+  it.each(["feed_body", "feed_summary", "feed_excerpt", "source_summary"])("keeps %s readable without a futile retry on a known denial", async contentMode => {
+    const openExternal = vi.fn();
+    Object.assign(window.reader, { openExternal });
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode, originalAction: "external", savedAt: 1 } });
+    await render();
+    expect(container.querySelector(".article-body")?.textContent).toContain("Loaded article content");
+    expect(container.querySelector('[aria-label="重新读取原页"]')).toBeNull();
+    const notice = container.querySelector(".reader-content-notice");
+    if (contentMode === "feed_body") expect(notice).toBeNull();
+    else expect(notice?.textContent).toMatch(/节选|摘要/);
+    expect(container.textContent).not.toMatch(/Feed|robots|403|拒绝/);
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="在浏览器中打开原文"]')!.click());
+    expect(openExternal).toHaveBeenCalledWith(card.url);
+  });
+
+  it("lets a manual refresh finish after the opening check found no newer content", async () => {
+    let finish!: (value: unknown) => void;
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_excerpt", originalAction: "refresh", savedAt: 1 } })
+      .mockResolvedValueOnce({ kind: "unchanged", originalAction: "refresh" })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await render();
+    const retry = container.querySelector<HTMLButtonElement>(".reader-content-notice button")!;
+    await act(async () => retry.click());
+    expect(read.mock.calls.map(args => args[2])).toEqual([false, "recover-excerpt", true]);
+    expect(cancelRead).not.toHaveBeenCalledWith(read.mock.calls[2][1]);
+    expect(retry.disabled).toBe(true);
+    await act(async () => finish({ kind: "article", article }));
+    expect(container.querySelector(".reader-content-notice")).toBeNull();
+  });
+
+  it("keeps the same body during an explicit refresh, including failure and late results", async () => {
+    let fail!: (reason: Error) => void, finish!: (value: unknown) => void;
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_body", originalAction: "refresh" } })
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ kind: "article", article: { ...article, entryId: "two", contentHtml: "<p>Next article</p>" } });
+    await render();
+    const body = container.querySelector(".article-body");
+    const retry = container.querySelector<HTMLButtonElement>('[aria-label="重新读取原页"]')!;
+    await act(async () => retry.click());
+    expect(retry.disabled).toBe(true);
+    await act(async () => retry.click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(".article-body")).toBe(body);
+    await act(async () => fail(new Error("sensitive network details")));
+    expect(container.querySelector(".article-body")).toBe(body);
+    expect(container.textContent).not.toContain("sensitive");
+    expect(retry.disabled).toBe(false);
+    await act(async () => retry.click());
+    await render({ ...card, id: "two" });
+    expect(cancelRead).toHaveBeenCalledWith(read.mock.calls[2][1]);
+    await act(async () => finish({ kind: "article", article }));
+    expect(container.querySelector(".article-body")?.textContent).toBe("Next article");
   });
 
   it("returns to the reader automatically when opening succeeds and keeps local content after a refusal", async () => {
@@ -89,7 +150,7 @@ describe("successful reading lifecycle", () => {
     const originalPage = vi.fn(async (_action: string): Promise<ReaderArticle | "interaction" | undefined> => undefined);
     Object.assign(window.reader, { originalPage });
     read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_excerpt",
-      canBrowseOriginal: true, contentHtml: "<p>Retained opening</p>" } });
+      originalAction: "inline", contentHtml: "<p>Retained opening</p>" } });
     await render();
     const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
     await click(".reader-content-notice button");
@@ -119,7 +180,7 @@ describe("successful reading lifecycle", () => {
     Object.assign(window.reader, {originalPage});
     let finish!: (result: unknown) => void;
     read.mockResolvedValueOnce({kind:"article", article:{...article, contentMode:"feed_summary",
-      canBrowseOriginal:true, contentHtml:"<p>Offline summary</p>"}})
+      originalAction: "inline", contentHtml:"<p>Offline summary</p>"}})
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     await render();
     expect(container.textContent).toContain("Offline summary");
@@ -136,7 +197,7 @@ describe("successful reading lifecycle", () => {
     const originalPage = vi.fn(async (action: string) => action === "open" ? article : undefined);
     Object.assign(window.reader, { originalPage });
     read.mockImplementation(async (_id, _request, mode) => mode === "open-excerpt" ? {kind:"open-original"} :
-      { kind: "article", article: {...article, contentMode, savedAt:1, canBrowseOriginal:true} });
+      { kind: "article", article: {...article, contentMode, savedAt:1, originalAction: "inline"} });
     await render(card, true);
     expect(read.mock.calls.filter(args => args[2] === "open-excerpt")).toHaveLength(1);
     expect(read.mock.calls.some(args => args[2] === "recover-excerpt")).toBe(false);
@@ -148,7 +209,7 @@ describe("successful reading lifecycle", () => {
   it("does not open the original on a passive restoration or a later metadata refresh", async () => {
     const originalPage = vi.fn();
     Object.assign(window.reader, {originalPage});
-    read.mockResolvedValue({kind:"article",article:{...article,contentMode:"feed_excerpt",savedAt:1,canBrowseOriginal:true}});
+    read.mockResolvedValue({kind:"article",article:{...article,contentMode:"feed_excerpt",savedAt:1,originalAction: "inline"}});
     await render(card, false, () => false);
     await render({...card, read:true});
     expect(read).toHaveBeenCalledTimes(1);
@@ -162,7 +223,7 @@ describe("successful reading lifecycle", () => {
     const originalPage = vi.fn(async (action: string) => action === "open" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
     Object.assign(window.reader, { originalPage });
     read.mockResolvedValueOnce({kind:"article", article:{...article, contentMode:"feed_excerpt", savedAt:1,
-      canBrowseOriginal:true, contentHtml:"<p>Retained excerpt</p>"}}).mockResolvedValueOnce({kind:"open-original"});
+      originalAction: "inline", contentHtml:"<p>Retained excerpt</p>"}}).mockResolvedValueOnce({kind:"open-original"});
     await render();
     expect(container.querySelector(".reader-scroll")?.hasAttribute("hidden")).toBe(false);
     expect(container.querySelector(".article-body")?.textContent).toContain("Retained excerpt");
@@ -180,7 +241,7 @@ describe("successful reading lifecycle", () => {
     let finish!: (article: ReaderArticle) => void;
     const originalPage = vi.fn(async (action: string) => action === "open" ? new Promise<ReaderArticle>(resolve => { finish = resolve; }) : undefined);
     Object.assign(window.reader, { originalPage });
-    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_summary", canBrowseOriginal: true } })
+    read.mockResolvedValueOnce({ kind: "article", article: { ...article, contentMode: "feed_summary", originalAction: "inline" } })
       .mockResolvedValueOnce({kind: "open-original"})
       .mockResolvedValueOnce({ kind: "article", article: { ...article, entryId: "two", contentHtml: "<p>Second entry</p>" } });
     await render();
@@ -191,12 +252,13 @@ describe("successful reading lifecycle", () => {
     expect(container.textContent).not.toContain("Loaded article content");
   });
 
-  it("labels a saved Zhihu summary without presenting it as Feed content", async () => {
+  it("labels a saved source summary without technical details or a refresh action", async () => {
     read.mockResolvedValue({ kind: "article", article: { ...article, contentMode: "source_summary", contentHtml: "<p>知乎动态摘要</p>" } });
     await render();
     const notice = container.querySelector(".reader-content-notice");
-    expect(notice?.textContent).toContain("知乎关注动态中已收集的内容摘要");
-    expect(notice?.textContent).not.toContain("Feed 提供");
+    expect(notice?.textContent).toContain("摘要");
+    expect(notice?.textContent).not.toMatch(/Feed|拒绝|知乎/);
+    expect(notice?.querySelector("button")).toBeNull();
   });
 
   it("cancels pending extraction when another entry replaces the view", async () => {

@@ -31,7 +31,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function fixture(fault?: "foreign-key") {
+async function fixture(scenario?: "foreign-key" | "denied-feed") {
   const directory = mkdtempSync(join(tmpdir(), "startup-reading-"));
   const file = join(directory, "reading-hub.sqlite");
   const db = new ReadingDatabase(file);
@@ -40,7 +40,12 @@ async function fixture(fault?: "foreign-key") {
     title: "Local", contentHash: "fixture", read: false, favorite: false, createdAt: 200 };
   db.saveEntries([entry, { ...entry, id: "missing", url: "https://example.org/missing", canonicalUrl: "https://example.org/missing" }]);
   db.articles.save(entry.id, withArticleDocument({ entryId: entry.id, url: entry.url, title: entry.title, renderProfile: "standard",
+    contentMode: scenario === "denied-feed" ? "feed_body" : "article",
     contentHtml: '<p>Stored article</p><img src="' + image + '">' }));
+  if (scenario === "denied-feed") {
+    db.articles.enqueue(entry.id);
+    db.articles.finishAcquisition(entry.id, "robots_disallowed");
+  }
   db.articles.saveImage(entry.id, image, "data:image/gif;base64," + gif);
   db.beginLibrarySession(100);
   db.rewrites.enqueue(entry.id, { provider: "deepseek", model: "fixture", effort: "default" });
@@ -49,7 +54,7 @@ async function fixture(fault?: "foreign-key") {
   const old = JSON.stringify({markdown:"旧稿",provider:"deepseek",model:"fixture",createdAt:1,sourceUrl:entry.url,
     sourceTitle:"Title",sourceHash:"hash",promptVersion:7});
   raw.prepare("UPDATE article_rewrites SET status='complete',result_json=? WHERE entry_id=?").run(old, entry.id);
-  if (fault) {
+  if (scenario === "foreign-key") {
     raw.pragma("foreign_keys = OFF");
     raw.exec("INSERT INTO article_acquisitions(entry_id) VALUES ('orphan')");
   }
@@ -84,6 +89,21 @@ async function fixture(fault?: "foreign-key") {
   });
   return { services, sender, invoke, release, state, old, file, drain, entry };
 }
+
+it("derives the permitted action from an existing refusal during read-only startup without mutating the local body", async () => {
+  const { invoke, entry, file, state, services } = await fixture("denied-feed");
+  const fetch = vi.spyOn(services.http, "getText");
+  const before = state();
+  const result = await invoke(ch.entry.readContent, entry.id, "feed");
+  expect(result.article).toMatchObject({ contentMode: "feed_body", originalAction: "external", document: expect.anything() });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(state()).toEqual(before);
+  const db = new Sqlite(file, { readonly: true });
+  try {
+    const row = db.prepare("SELECT snapshot_json, state, failure FROM article_documents JOIN article_acquisitions USING(entry_id) WHERE entry_id=?").get(entry.id);
+    expect(row).toMatchObject({ state: "failed", failure: "robots_disallowed", snapshot_json: expect.not.stringContaining("originalAction") });
+  } finally { db.close(); }
+});
 
 it("opens saved rows, original, images and old rewrite without a single startup write, then commits marks and notifies", async () => {
   const { services, sender, invoke, release, state, old, entry } = await fixture();

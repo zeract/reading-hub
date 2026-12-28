@@ -431,8 +431,8 @@ export interface ReaderLanguageVariant {
 export interface ReaderArticle {
   /** Present when reading a durable local snapshot. */
   savedAt?: number;
-  /** Host-derived for the visible reader only. Never persisted. */
-  canBrowseOriginal?: boolean;
+  /** Host-derived action for a fallback. Never persisted or used as authorization. */
+  originalAction?: ReaderOriginalAction;
   /** Transient sanitized import, used only to finish pre-document-model checkpoints. */
   importHtml?: string;
   document?: import("./article-document").ArticleDocument;
@@ -461,6 +461,7 @@ export interface ReaderArticle {
 }
 
 export type ReaderContentMode = "article" | "feed_body" | "feed_excerpt" | "feed_summary" | "source_summary";
+export type ReaderOriginalAction = "refresh" | "inline" | "external";
 
 /** Feed documents are durable but cannot satisfy an original-page acquisition. */
 export function isFeedDocument(mode: ReaderContentMode | undefined): boolean {
@@ -582,7 +583,7 @@ export type ReaderArticleResult = { kind: "article"; article: ReaderArticle };
 export type ReaderReadCancelledResult = { kind: "cancelled" };
 
 /** Result of opening an entry in the app. Some sites forbid automated extraction. */
-export type ArticleReadResult = ReaderArticleResult | ReaderReadCancelledResult | { kind: "embedded" } | { kind: "open-original" } | { kind: "unchanged"; canBrowseOriginal?: boolean };
+export type ArticleReadResult = ReaderArticleResult | ReaderReadCancelledResult | { kind: "embedded" } | { kind: "open-original" } | { kind: "unchanged"; originalAction: ReaderOriginalAction };
 
 /** Language switches may return an article or be superseded, but never open an embedded view. */
 export type ReaderLanguageReadResult = ReaderArticleResult | ReaderReadCancelledResult;

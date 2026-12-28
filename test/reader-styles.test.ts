@@ -61,8 +61,8 @@ describe("reader display-equation layout", () => {
     expect(styles).not.toMatch(/@import\b|url\(["']?https?:/i);
   });
 
-  it("visually identifies a locally supplied feed summary without presenting it as full-page content", () => {
-    expect(styles).toMatch(/\.reader-content-notice\s*\{[^}]*border-left:\s*3px\s+solid\s+var\(--accent\);[^}]*background:\s*var\(--selection-surface\)/s);
+  it("keeps the short missing-content note distinct from prose and lets its action wrap", () => {
+    expect(styles).toMatch(/\.reader-content-notice\s*\{[^}]*flex-wrap:\s*wrap;[^}]*color:\s*var\(--muted\);[^}]*var\(--font-ui\)/s);
   });
 
   it("adapts the title and prose to the reading pane and uses the same width for offscreen estimates", () => {

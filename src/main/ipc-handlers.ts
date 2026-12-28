@@ -8,6 +8,7 @@ import { awaitWithAbort, combineAbortSignals, throwIfAborted } from "./cancellat
 import { readOpmlFile } from "./opml-file";
 import { WindowRequestCancelledError, WindowRequestScope } from "./window-request-scope";
 import { assertPublicUrl } from "../shared/url";
+import { isFeedDocument, isIncompleteReaderContent } from "../shared/types";
 import type { AiStreamEvent, AiStreamRequest, OpmlImportResult, ReaderReadCancelledResult } from "../shared/types";
 import { sourceFaviconCandidate } from "../shared/source-icon";
 import type { ApplicationServices } from "./app-services";
@@ -191,16 +192,17 @@ export function registerIpcHandlers(services: ApplicationServices): () => Promis
         }
         const article = await articles.recoverExcerpt(target, signal, rawRefresh);
         if (article === "open") return { kind: "open-original" as const };
-        if (article === "manual") return { kind: "unchanged" as const, canBrowseOriginal: true };
-        return article ? { kind: "article" as const, article: readerPresentation(article) } : { kind: "unchanged" as const };
+        if (article && article !== "manual") return { kind: "article" as const, article: readerPresentation(article) };
+        const originalAction = article === "manual" ? "inline" : await articles.originalAction(target, true);
+        return { kind: "unchanged" as const, originalAction };
       }, `read:${requestId}`));
     }
     const refresh = rawRefresh === undefined ? false : requireBoolean(rawRefresh, "重新读取参数无效。");
     return readerRequestResult(foregroundRequests.run(event.sender, async (signal) => {
       try {
         const article = readerPresentation(await articles.read(entry, database.getSource(entry.sourceId), { signal, refresh, ...(startup && { startup }) }));
-        if (article.contentMode === "feed_excerpt" || article.contentMode === "feed_summary") {
-          article.canBrowseOriginal = Boolean(await articles.inlineOriginalVersion(entry));
+        if (isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") {
+          article.originalAction = await articles.originalAction(entry, isIncompleteReaderContent(article.contentMode));
         }
         return { kind: "article" as const, article };
       } catch (error) {

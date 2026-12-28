@@ -35,6 +35,7 @@ let pendingRead;
 let readRequested;
 let contentReadRequests = 0;
 let feedFallbackOnce = true;
+let nextFeedAction;
 let excerptChecks = 0;
 const inlineActions = [];
 let finishInlinePage;
@@ -283,11 +284,16 @@ const channels = [
     assert(typeof requestId === "string" && requestId.startsWith("read-"), "Read IPC must carry an opaque request id.");
     if (pauseRead) return new Promise((resolve) => { pendingRead = { requestId, resolve }; readRequested?.(); });
     if (id === "failure") throw new Error("Deterministic offline fixture");
+    if (nextFeedAction) {
+      const originalAction = nextFeedAction;
+      nextFeedAction = undefined;
+      return { kind: "article", article: { ...readableFixture(id), contentMode: "feed_body", originalAction, savedAt: 1 } };
+    }
     if (refresh === "open-excerpt") { excerptChecks++; return {kind:"open-original"}; }
     assert(refresh !== "recover-excerpt", "A known refusal must not start a static retry.");
     if (feedFallbackOnce) {
       feedFallbackOnce = false;
-      return { kind: "article", article: { entryId: id, url: `https://example.com/${id}`, title: "Readable fixture", renderProfile: "standard", contentMode: "feed_excerpt", canBrowseOriginal: true, savedAt: 1, contentHtml: "<p>Feed supplied body while the original is unavailable.</p>" } };
+      return { kind: "article", article: { entryId: id, url: `https://example.com/${id}`, title: "Readable fixture", renderProfile: "standard", contentMode: "feed_excerpt", originalAction: "inline", savedAt: 1, contentHtml: "<p>Feed supplied body while the original is unavailable.</p>" } };
     }
     return { kind: "article", article: readableFixture(id) };
   }],
@@ -638,7 +644,7 @@ async function runChecks() {
   const fallbackReadCount = contentReadRequests;
   for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
     await setViewport(width, height, scale);
-    const recovery = await evaluate("(() => { const notice = document.querySelector('.reader-content-notice'); const button = notice?.querySelector('button'); if (!notice || !button) return {}; button.focus(); const n=notice.getBoundingClientRect(), b=button.getBoundingClientRect(); return { label: notice.textContent.includes('正在显示订阅 Feed 提供的节选'), focused: document.activeElement===button, left:b.left-n.left, right:n.right-b.right, bottom:n.bottom-b.bottom }; })()");
+    const recovery = await evaluate("(() => { const notice = document.querySelector('.reader-content-notice'); const button = notice?.querySelector('button'); if (!notice || !button) return {}; button.focus(); const n=notice.getBoundingClientRect(), b=button.getBoundingClientRect(); return { label: notice.textContent.includes('当前仅有节选。'), focused: document.activeElement===button, left:b.left-n.left, right:n.right-b.right, bottom:n.bottom-b.bottom }; })()");
     assert(recovery.label && recovery.focused && recovery.left>=-1 && recovery.right>=-1 && recovery.bottom>=-1, `Feed recovery must be keyboard-accessible and fit the notice: ${JSON.stringify(recovery)}`);
   }
   assert(contentReadRequests === fallbackReadCount, "Feed fallback must not start an automatic retry loop.");
@@ -944,6 +950,7 @@ async function runChecks() {
   await waitFor(window, "Boolean(document.querySelector('.reader-loading'))");
   await readStarted;
   pauseRead = false;
+  nextFeedAction = "refresh";
   await evaluate("document.querySelector('[aria-label=\"在应用内阅读：Readable fixture\"]').click()");
   await waitFor(window, "document.querySelector('.article-body img')?.naturalWidth === 1");
   assert(cancelledReads.has(pendingRead.requestId), "Switching entries must cancel unfinished extraction over IPC.");
@@ -951,6 +958,24 @@ async function runChecks() {
   await evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   assert(await evaluate("!document.querySelector('.reader-view').textContent.includes('Stale extraction fixture')"), "A cancelled extraction must not replace the current reader.");
   assert(!database.getEntry("failure").read, "Cancelled extraction must leave its entry unread.");
+  const refresh = '.reader-toolbar [aria-label="重新读取原页"]';
+  const readsBeforeRefresh = contentReadRequests;
+  for (const [width, height, scale] of [[1024, 768, 1], [1300, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
+    await setViewport(width, height, scale);
+    assert(await evaluate(`(() => {
+      const button = document.querySelector('${refresh}');
+      const bar = document.querySelector('.reader-toolbar');
+      button?.focus();
+      return button && document.activeElement === button && !document.querySelector('.reader-content-notice')
+        && button.getBoundingClientRect().right <= innerWidth && bar.scrollWidth <= bar.clientWidth + 1;
+    })()`), `Saved body must be quiet with an accessible toolbar refresh at ${width} × ${scale}`);
+  }
+  nextFeedAction = "external";
+  await evaluate(`window.beforeRefresh = document.querySelector('.article-body'); document.querySelector('${refresh}').click()`);
+  await waitFor(window, `!document.querySelector('${refresh}') && !!document.querySelector('.article-body')`);
+  assert(contentReadRequests === readsBeforeRefresh + 1 && await evaluate("document.querySelector('.article-body') === window.beforeRefresh && !document.querySelector('.reader-content-notice') && !!document.querySelector('.external-button')"),
+    "A refusal must preserve the body and external link without a banner or another automatic read.");
+  await evaluate("delete window.beforeRefresh");
   await clickText(".library-filter", "全部内容");
   await waitFor(window, "document.querySelectorAll('.entry-card').length === 3");
   pauseImages = true;

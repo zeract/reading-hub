@@ -1,6 +1,6 @@
 import { MetadataImage } from "./startup-media";
 import { InlineOriginal } from "./inline-original";
-import { isFeedDocument } from "../shared/types";
+import { isIncompleteReaderContent } from "../shared/types";
 import {ArticleBody} from "./article-body";
 import type {ArticleDocument} from "../shared/article-document";
 import {readerPresentation} from "../shared/reader-presentation";
@@ -38,6 +38,15 @@ type AiMessage = { id: string; text: string; error?: boolean; streaming?: boolea
   { role: "user" } | { role: "assistant"; provider: Readonly<Pick<AiProviderSettings, "id" | "label">> }
 );
 type ActiveAiStream = { requestId: string; assistantMessageId: string };
+
+// Content origin alone does not tell us that text is missing.
+function originalControls(article: ReaderArticle | undefined, action: ReaderArticle["originalAction"]) {
+  const mode = article?.contentMode;
+  const notice = isIncompleteReaderContent(mode)
+    ? mode === "feed_excerpt" ? "当前仅有节选。" : "当前仅有摘要。"
+    : undefined;
+  return { notice, canRead: !!article && (action === "refresh" || action === "inline"), inline: action === "inline" };
+}
 
 function toSelectionRect(rect: DOMRect): SelectionRect {
   return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
@@ -100,6 +109,14 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   const browsing = opening && originalPage.interactive;
   useEffect(() => { setOriginalPage(undefined); }, [entry.id]);
   const [article, setArticle] = useState<ReaderArticle>();
+  // Updating the permitted action alone must not remount the body, reset its
+  // scroll position or cancel its media requests.
+  const [originalAction, setOriginalAction] = useState<ReaderArticle["originalAction"]>();
+  const showArticle = useCallback((next: ReaderArticle) => {
+    const { originalAction, ...content } = readerPresentation(next);
+    setOriginalAction(originalAction);
+    setArticle(content);
+  }, []);
   const originalVariant=useRef<ReaderLanguageVariant|undefined>(undefined);
   const suspendedOriginal=useRef<{entryId:string;variant?:ReaderLanguageVariant}|undefined>(undefined);
   const rewriteResult=rewrite.record?.result;
@@ -139,7 +156,11 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   const loadedEntryId = useRef<string | undefined>(undefined);
   const checkedExcerpt = useRef(false);
   const [checking, setChecking] = useState(false);
-  const checkingOriginal = checking || opening;
+  const [refreshTarget, setRefreshTarget] = useState<string>();
+  const refreshing = refreshTarget === documentId;
+  const checkingOriginal = checking || opening || refreshing;
+  const controls = originalControls(!rewriteVisible && article?.entryId === entry.id ? article : undefined, originalAction);
+  const rereadDisabled = checkingOriginal || Boolean(languageSwitching) || references.active;
   // A user interacting with the excerpt keeps it. Never swap underneath
   // a selection, preview, language change or conversation.
   const readingLocal = Boolean(textSelection || imagePreview || languageSwitching || assistantState !== "closed" || references.active);
@@ -165,14 +186,14 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     setSelectionQuestion("");
   }, []);
 
-  const loadArticle = useCallback(async (refresh = false, variant?:ReaderLanguageVariant) => {
+  const loadArticle = useCallback(async (variant?:ReaderLanguageVariant) => {
     const request = beginArticleRequest();
     resetDocumentInteractions();
     setLoading(true); setError(undefined); setLanguageSwitchError(undefined); setArticle(undefined); setEmbedded(false);
     try {
-      const result = variant ? await window.reader.readEntryLanguageVariant(entry.id,variant.url,request.id,variant.inlineLanguage) : await window.reader.readEntry(entry.id, request.id, refresh);
+      const result = variant ? await window.reader.readEntryLanguageVariant(entry.id,variant.url,request.id,variant.inlineLanguage) : await window.reader.readEntry(entry.id, request.id, false);
       if (!request.isCurrent()) return;
-      if (result.kind === "article") { loadedEntryId.current = entry.id; originalVariant.current=variant; setArticle(readerPresentation(result.article)); }
+      if (result.kind === "article") { loadedEntryId.current = entry.id; originalVariant.current=variant; showArticle(result.article); }
       else if (result.kind === "embedded") setEmbedded(true);
     } catch (reason) {
       if (request.isCurrent()) setError(errorMessage(reason));
@@ -180,7 +201,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
       if (request.isCurrent()) setLoading(false);
       request.finish();
     }
-  }, [entry.id, beginArticleRequest, resetDocumentInteractions]);
+  }, [entry.id, beginArticleRequest, resetDocumentInteractions, showArticle]);
 
   useEffect(() => { void loadArticle(); }, [loadArticle]);
   useEffect(()=>{
@@ -189,38 +210,58 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
       setArticle({...article,document:undefined,contentHtml:""});
     } else if(!rewriteVisible && suspendedOriginal.current){
       const saved=suspendedOriginal.current;suspendedOriginal.current=undefined;
-      if(saved.entryId===entry.id)void loadArticle(false,saved.variant);
+      if(saved.entryId===entry.id)void loadArticle(saved.variant);
     }
   },[rewriteVisible,article,entry.id,loadArticle]);
   // Start only after the initial saved document has committed to the DOM.
   // Do not retry on version restoration or replace an active selection/chat.
   useEffect(() => {
-    if (article?.entryId !== entry.id || checkedExcerpt.current) return;
-    checkedExcerpt.current = true;
-    if (!consumeOpen?.(entry.id) || document.hidden || document.querySelector("dialog[open]")) return;
-    const excerpt = article.contentMode === "feed_excerpt" && article.savedAt !== undefined;
-    const summary = article.contentMode === "feed_summary" && article.canBrowseOriginal;
-    if (browsing || rewriteVisible || readingLocal || (!excerpt && !summary)) return;
-    const openOriginal = Boolean(article.canBrowseOriginal);
+    if (article?.entryId !== entry.id) return;
+    if (!refreshing) {
+      if (checkedExcerpt.current) return;
+      checkedExcerpt.current = true;
+      if (!consumeOpen?.(entry.id) || document.hidden || document.querySelector("dialog[open]")) return;
+      const excerpt = article.contentMode === "feed_excerpt" && article.savedAt !== undefined;
+      const summary = article.contentMode === "feed_summary" && controls.inline;
+      if (originalAction === "external" || (!excerpt && !summary)) return;
+    }
+    if (browsing || rewriteVisible || readingLocal) return;
     const request = beginArticleRequest();
     setChecking(true);
-    void window.reader.readEntry(entry.id, request.id, openOriginal ? "open-excerpt" : "recover-excerpt").then(result => {
+    const intent = refreshing ? true : controls.inline ? "open-excerpt" : "recover-excerpt";
+    void window.reader.readEntry(entry.id, request.id, intent).then(result => {
       if (!request.isCurrent()) return;
       if (result.kind === "article" && result.article.entryId === entry.id) {
-        setArticle(readerPresentation(result.article));
-      } else if (result.kind === "open-original" && openOriginal) {
+        const next = result.article;
+        if (article.savedAt !== undefined && article.savedAt === next.savedAt && article.contentMode === next.contentMode) {
+          setOriginalAction(next.originalAction);
+        } else showArticle(next);
+      } else if (result.kind === "open-original" && controls.inline) {
         if (!document.hidden && !document.querySelector("dialog[open]")) setOriginalPage({ entryId: entry.id, interactive: false });
-      } else if (result.kind === "unchanged") {
-        setArticle({ ...article, canBrowseOriginal: result.canBrowseOriginal });
-      }
+      } else if (result.kind === "unchanged") setOriginalAction(result.originalAction);
     }).catch(() => {
-      if (request.isCurrent()) setLanguageSwitchError("未能更新原页，已保留本地内容。");
+      if (request.isCurrent() && refreshing) setLanguageSwitchError("未能更新原页，已保留本地内容。");
     }).finally(() => {
-      if (request.isCurrent()) setChecking(false);
+      if (request.isCurrent()) {
+        setChecking(false);
+        if (refreshing) setRefreshTarget(undefined);
+      }
       request.finish();
     });
-    return () => { request.cancel(); setChecking(false); };
-  }, [article, entry.id, consumeOpen, beginArticleRequest, browsing, rewriteVisible, readingLocal]);
+    return () => {
+      request.cancel();
+      setChecking(false);
+      if (refreshing) setRefreshTarget(undefined);
+    };
+  }, [article, entry.id, consumeOpen, beginArticleRequest, browsing, rewriteVisible, readingLocal, refreshing, controls.inline, originalAction, showArticle]);
+
+  function rereadOriginal() {
+    if (!controls.canRead || rereadDisabled) return;
+    resetDocumentInteractions();
+    setLanguageSwitchError(undefined);
+    if (controls.inline) setOriginalPage({ entryId: entry.id, interactive: false });
+    else setRefreshTarget(documentId);
+  }
 
   // Only a successfully committed article counts as reading. Failed extraction
   // or merely launching a restricted original window leaves the card unread.
@@ -401,7 +442,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
       if (next.kind === "cancelled") return;
       window.getSelection()?.removeAllRanges();
       originalVariant.current=variant;
-      setArticle(readerPresentation(next.article));
+      showArticle(next.article);
       setEmbedded(false);
       resetDocumentInteractions();
     } catch (reason) {
@@ -453,6 +494,8 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
         <button type="button" className={`toolbar-icon-button favorite-button${entry.favorite ? " is-favorite" : ""}`} aria-pressed={entry.favorite} aria-label={entry.favorite ? "取消收藏" : "收藏文章"} title={entry.favorite ? "取消收藏" : "收藏文章"} disabled={favoriteUpdating} onClick={() => void onUpdateEntry(entry, "favorite", !entry.favorite)}><AppIcon name="favorite"/></button>
         <button type="button" className="toolbar-icon-button ai-toggle" aria-pressed={assistantVisible} aria-label={assistantVisible ? "最小化 AI 学习" : "打开 AI 学习"} title={assistantVisible ? "最小化 AI 学习" : "打开 AI 学习"} disabled={!aiArticle || browsing} onClick={toggleAssistant}><AppIcon name="ai"/></button>
         <button type="button" className="toolbar-icon-button reader-focus-toggle" aria-pressed={readerOnly} aria-label={readerOnly ? "退出沉浸阅读" : "仅保留阅读栏"} title={readerOnly ? "退出沉浸阅读" : "仅保留阅读栏"} onClick={onToggleReaderOnly}><AppIcon name="expand"/></button>
+        {controls.canRead && !controls.notice && <button type="button" className="toolbar-icon-button" aria-label="重新读取原页" title="重新读取原页"
+          disabled={rereadDisabled} onClick={rereadOriginal}><AppIcon name="refresh"/></button>}
         <button type="button" className="toolbar-icon-button external-button" aria-label="在浏览器中打开原文" title="在浏览器中打开原文" onClick={() => void window.reader.openExternal(article?.url || entry.url)}><AppIcon name="external"/></button>
       </div>
     </header>
@@ -466,7 +509,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
         onSaved={original => {
           if (renderedEntryId.current !== original.entryId) return;
           setOriginalPage(undefined);
-          setArticle(readerPresentation(original));
+          showArticle(original);
         }}/>}
       <div className="reader-scroll" hidden={browsing} {...references.events} onScroll={textSelection ? event => {
         if (event.currentTarget.scrollTop !== selectionAnchor.current?.scrollTop) clearTextSelection();
@@ -483,13 +526,13 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
             </p>
             <h1>{article.title}</h1>
           </header>
-          {(isFeedDocument(article.contentMode) || article.contentMode === "feed_summary") && <aside className="reader-content-notice" role="note"><span>正在显示订阅 Feed 提供的{article.contentMode === "feed_excerpt" ? "节选" : article.contentMode === "feed_body" ? "正文" : "内容摘要"}。{checkingOriginal ? "" : article.canBrowseOriginal ? "可重新读取原页。" : "可使用右上角 ↗ 查看原页。"}</span><button type="button" className="action-button" disabled={checkingOriginal} onClick={() => {
-            if (!article.canBrowseOriginal) return void loadArticle(true);
-            resetDocumentInteractions();
-            setLanguageSwitchError(undefined);
-            setOriginalPage({ entryId: entry.id, interactive: false });
-          }}>{checkingOriginal ? "正在读取原页…" : "重新读取原页"}</button></aside>}
-          {article.contentMode === "source_summary" && <aside className="reader-content-notice" role="note">正在显示知乎关注动态中已收集的内容摘要。该原页当前拒绝应用内读取；请使用右上角 ↗ 查看完整原文。</aside>}
+          {controls.notice && <aside className="reader-content-notice" role="note">
+            <span>{controls.notice}</span>
+            {controls.canRead && <button type="button" className="action-button" aria-label="重新读取原页"
+              disabled={rereadDisabled} onClick={rereadOriginal}>
+              {checkingOriginal ? "正在读取原页…" : "重新读取原页"}
+            </button>}
+          </aside>}
           <div>
               {article.coverImageUrl && !article.document?.cover && <button type="button" className="reader-cover-button" onClick={(event) => {
                 const image = event.currentTarget.querySelector("img");

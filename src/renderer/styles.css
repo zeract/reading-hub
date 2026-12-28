@@ -316,8 +316,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .reader-article > header { margin-bottom: calc(1.75 * var(--reader-unit)); padding: calc(1.75 * var(--reader-unit)) 0 calc(1.35 * var(--reader-unit)); border-bottom: 1px solid var(--line); }
 .reader-article > header > h1 { margin: 0; font: 700 var(--reader-title-size)/1.38 var(--font-reading); letter-spacing: -.02em; overflow-wrap: anywhere; }
 .reader-byline { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 calc(.75 * var(--reader-unit)); color: var(--muted); font: calc(.78 * var(--reader-unit))/1.6 var(--font-ui); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.reader-content-notice { margin: 0 0 28px; padding: 11px 13px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--control-radius); background: var(--selection-surface); color: var(--ink-soft); font-family: var(--font-ui); font-size: .72em; font-weight: 600; line-height: 1.65; }
-.reader-content-notice > .action-button { display: block; margin-top: 8px; max-width: 100%; }
+.reader-content-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--toolbar-gap) var(--panel-gap); margin: 0 0 var(--panel-padding); color: var(--muted); font: 500 var(--control-font-size)/1.6 var(--font-ui); }
+.reader-content-notice > .action-button { max-width: 100%; }
 
 .article-body::selection { background: color-mix(in srgb,var(--accent) 22%,transparent); color: var(--ink); }
 .reader-selection-underlines { position: fixed; z-index: 23; pointer-events: none; }

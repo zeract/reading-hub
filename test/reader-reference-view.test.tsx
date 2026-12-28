@@ -64,7 +64,8 @@ beforeEach(async () => {
     openExternal: external,
     cancelEntryRead: async () => undefined,
     readEntry: async (id: string) => ({ kind: "article", article: {
-      entryId: id, url, title: "Article", renderProfile: "standard", contentHtml: html
+      entryId: id, url, title: "Article", renderProfile: "standard", contentHtml: html,
+      ...(id === "refreshable" && { contentMode: "feed_body", originalAction: "refresh" })
     } }),
     getArticleRewrite: async (entryId: string, metadataOnly?: boolean) => ({
       entryId, status: "complete", hasResult: true,
@@ -124,6 +125,21 @@ it("pins a note on click and closes on Escape or an outside click without scroll
   await click(footnote());
   await click(find(".article-body p"));
   expect(note()).toBeNull();
+});
+
+it("does not queue a manual refresh behind a reference or expose it on the rewritten version", async () => {
+  await show("refreshable");
+  const retry = () => find('[aria-label="重新读取原页"]') as HTMLButtonElement;
+  const read = vi.spyOn(window.reader, "readEntry");
+  expect(retry().disabled).toBe(false);
+  await click(section());
+  expect(retry().disabled).toBe(true);
+  await click(retry());
+  await click(back());
+  expect(retry().disabled).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+  await click(find('.reader-version-tabs button:last-child'));
+  expect(retry()).toBeNull();
 });
 
 it("jumps locally, preserves the pre-jump reading location through reflow and returns to the link", async () => {
