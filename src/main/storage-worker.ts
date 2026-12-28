@@ -7,7 +7,8 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { ArticleStore } from "./persistence/article-store";
 import { migrateDatabaseSchema } from "./persistence/schema";
-import { checkLibrarySnapshot, openStartupPreview, resolveDataLocation, type DataLocationResolverOptions, type LibrarySnapshot } from "./data-location-migration";
+import { libraryFiles, openStartupPreview, resolveDataLocation, verifyActiveLibrary, type DataLocationResolverOptions } from "./data-location-migration";
+import { checkLibraryIdentity, checkLibrarySnapshot, consumeCleanCheck, snapshotLibrary, updatedLibrarySnapshot, type LibrarySnapshot } from "./library-checkpoint";
 
 const methods = new Set<keyof ArticleStore>([
   "read", "save", "documentVersion", "commitRead", "releaseAttempt", "finishAttempt", "acquisitionState", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
@@ -17,7 +18,10 @@ const methods = new Set<keyof ArticleStore>([
 ]);
 let database: ReadingDatabase | undefined;
 let inspection: Awaited<ReturnType<typeof openStartupPreview>>;
-let preview: LibrarySnapshot | undefined = workerData.preview;
+const startup: LibrarySnapshot | undefined = workerData.preview;
+let preview = startup;
+let storageFault = false;
+let pendingPreparation: LibrarySnapshot | undefined;
 const previewMethods = new Set(["read", "imageBytes", "excerptRecoveryVersion", "rewrite:get",
   ...libraryQueries.map(name => "query:" + name)]);
 let queue = Promise.resolve();
@@ -30,24 +34,83 @@ async function openServingDatabase(): Promise<ReadingDatabase> {
   }
   return database;
 }
-function open(file: string): Database.Database {
-  const db = new Database(file);
-  try { db.pragma("journal_mode = WAL"); db.pragma("foreign_keys = ON"); return db; }
-  catch (error) { db.close(); throw error; }
+async function prepareLibrary(options: DataLocationResolverOptions) {
+  const paths = libraryFiles(options);
+  const initial = pendingPreparation ?? snapshotLibrary(paths);
+  if (!pendingPreparation) consumeCleanCheck(initial);
+  pendingPreparation = undefined;
+  const current = snapshotLibrary(paths);
+  if (current.files.length !== initial.files.length || current.files.some((file, i) =>
+    file.path !== initial.files[i].path || file.stamp !== initial.files[i].stamp)) throw new Error();
+  const resolution = await resolveDataLocation(options);
+  if (resolution.kind === "blocked" || resolution.kind === "ambiguous") return resolution;
+
+  // Only a verified migration may replace a database. Missing or changed
+  // files between preflight, backup and DDL must never turn into a fresh DB.
+  const before = resolution.kind === "migrated" ? updatedLibrarySnapshot(initial) : initial;
+  await mkdir(path.dirname(resolution.databasePath), { recursive: true });
+  checkLibrarySnapshot(before);
+  const fresh = resolution.kind === "fresh";
+  const db = new Database(resolution.databasePath, { fileMustExist: !fresh });
+  try {
+    if (!fresh) checkLibrarySnapshot(before);
+    db.pragma("journal_mode = WAL");
+    db.pragma("foreign_keys = ON");
+    migrateDatabaseSchema(db);
+  } finally { db.close(); }
+  if (!fresh) checkLibraryIdentity(before);
+  const snapshot = updatedLibrarySnapshot(before);
+  // inspectLibrary already verified an unchanged canonical file. Recheck
+  // after creation, migration or any changes made by structural repairs.
+  if (resolution.kind !== "canonical" || before.files.some((file, i) => file.stamp !== snapshot.files[i].stamp)) {
+    verifyActiveLibrary(snapshot);
+    checkLibrarySnapshot(snapshot);
+  }
+  // Populated historical copies always require the ownership protocol.
+  snapshot.requiresResolution = resolution.kind === "migrated" || resolution.kind === "canonical" &&
+    resolution.legacyLibraries.some(library => library.counts?.userStateRows);
+  return { ...resolution, snapshot };
 }
+function shutdownSnapshot(): LibrarySnapshot | undefined {
+  if (!startup || startup.requiresResolution || preview || !database || storageFault || Atomics.load(workerData.integrityFailed, 0)) return;
+  try {
+    checkLibraryIdentity(startup);
+    if (database.checkpointForShutdown()) {
+      const snapshot = updatedLibrarySnapshot(startup);
+      checkLibraryIdentity(startup);
+      return snapshot;
+    }
+  } catch { /* A checkpoint is optional. Leave recovery to SQLite and force a full check. */ }
+}
+
 parentPort!.on("message", (request: { id: number; method: string; args: unknown[] }) => {
   queue = queue.then(async () => {
     try {
       let value: unknown;
       if (request.method === "close") {
-        inspection?.close(); database?.close(); parentPort!.postMessage({ id: request.id }); parentPort!.close(); return;
+        try {
+          value = shutdownSnapshot();
+          inspection?.close();
+          database?.close();
+          parentPort!.postMessage({ id: request.id, value });
+        } finally { parentPort!.close(); }
+        return;
+      } else if (request.method === "checkActive") {
+        if (workerData.databasePath || inspection) throw new Error();
+        const [snapshot, failed] = request.args as [LibrarySnapshot, Int32Array];
+        try { verifyActiveLibrary(snapshot); }
+        catch (error) { Atomics.store(failed, 0, 1); throw error; }
       } else if (request.method === "preflight") {
         if (workerData.databasePath || inspection) throw new Error();
-        inspection = await openStartupPreview(request.args[0] as DataLocationResolverOptions);
+        const options = request.args[0] as DataLocationResolverOptions;
+        const initial = snapshotLibrary(libraryFiles(options));
+        inspection = await openStartupPreview(options, initial);
+        if (!inspection) pendingPreparation = initial;
         value = inspection?.snapshot;
       } else if (request.method === "verifyPreview") {
         if (!inspection) throw new Error();
         inspection.verify();
+        value = inspection.snapshot.lastFullCheckAt ?? Date.now();
       } else if (request.method === "openPreview") {
         if (!preview || preview.databasePath !== workerData.databasePath) throw new Error();
         await openServingDatabase();
@@ -67,14 +130,7 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
         preview = undefined;
       } else if (request.method === "prepare") {
         if (workerData.databasePath || inspection) throw new Error();
-        const options = request.args[0] as DataLocationResolverOptions;
-        const resolution = await resolveDataLocation(options);
-        if (["fresh", "canonical", "migrated"].includes(resolution.kind)) {
-          await mkdir(path.dirname(resolution.databasePath), { recursive: true });
-          const db = open(resolution.databasePath);
-          try { migrateDatabaseSchema(db); } finally { db.close(); }
-        }
-        value = resolution;
+        value = await prepareLibrary(request.args[0] as DataLocationResolverOptions);
       } else {
         if (!workerData.databasePath || (preview && !previewMethods.has(request.method))) throw new Error();
         const [namespace,name]=request.method.includes(":")?request.method.split(":"):["article",request.method];
@@ -83,11 +139,17 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
         if(!(allowed as readonly string[]).includes(name))throw new Error();
         const db = await openServingDatabase();
         const owner = namespace === "rewrite" ? db.rewrites : namespace === "article" ? db.articles : db;
+        // A failed maintenance scan also stops work already queued in this
+        // worker, before the host receives the error and drains the services.
+        if (Atomics.load(workerData.integrityFailed, 0)) throw new Error();
         const operation=Reflect.get(owner,name) as (...args:unknown[])=>unknown;
         value=operation.apply(owner,request.args);
+        if (request.method === "database:runStartupMaintenance" &&
+            (value as ReturnType<ReadingDatabase["runStartupMaintenance"]>).failures.length) storageFault = true;
       }
       parentPort!.postMessage({ id: request.id, value });
     } catch (error) {
+      if (error instanceof Database.SqliteError && !error.code.startsWith("SQLITE_CONSTRAINT")) storageFault = true;
       // Never return SQLite paths, bound parameters or source/model payloads.
       parentPort!.postMessage({ id: request.id, error: error instanceof Error && libraryWriteErrors.some(message=>message===error.message) ? "domain" : error instanceof SyncCancelledError ? "cancelled" : error instanceof ArticlePersistenceContentError ? "content" : "storage",
         ...(error instanceof ArticlePersistenceContentError || error instanceof Error && libraryWriteErrors.some(message=>message===error.message) ? { message: error.message } : {}) });

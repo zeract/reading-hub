@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { statSync } from "node:fs";
+import { checkLibraryIdentity, checkLibrarySnapshot, consumeCleanCheck, snapshotLibrary, type LibrarySnapshot } from "./library-checkpoint";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -113,41 +113,20 @@ export type DataLocationResolverOptions = {
   now?: () => number;
 };
 
-/** An in-memory handoff only. Include a non-empty WAL because a committed
- * change need not have reached the main file. A reader may create empty
- * sidecars, which are not a change to the contents. */
-export type LibrarySnapshot = { databasePath: string; files: Array<{ path: string; stamp: string }> };
-
-function fileStamp(path: string): string {
-  try {
-    const file = statSync(path, { bigint: true });
-    if (!file.isFile()) throw new Error("资料库路径不是文件。");
-    if (path.endsWith("-wal") && !file.size) return "";
-    return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join("/");
-  } catch (error) {
-    if (isMissing(error)) return "";
-    throw error;
-  }
-}
-
-export function checkLibrarySnapshot(snapshot: LibrarySnapshot): void {
-  if (snapshot.files.some(file => fileStamp(file.path) !== file.stamp)) {
-    throw new Error("校验期间资料库已变化。");
-  }
+export function libraryFiles(options: DataLocationResolverOptions): string[] {
+  const roots = [options.canonicalDirectory, ...options.legacyDirectories].map(dir => resolve(dir));
+  return [...new Set(roots)].map(dir => join(dir, options.libraryFileName ?? LIBRARY_FILE_NAME));
 }
 
 /** Only a current, unambiguous, ready-to-read schema can bypass blocking
  * preparation. This worker keeps its reader open until both checks finish.
  * Never re-run discovery, repair or migration after exposing a preview. */
-export async function openStartupPreview(options: DataLocationResolverOptions) {
-  const name = options.libraryFileName ?? LIBRARY_FILE_NAME;
-  const root = resolve(options.canonicalDirectory);
-  const databasePath = join(root, name);
-  const paths = [...new Set([root, ...options.legacyDirectories.map(dir => resolve(dir))])].map(dir => join(dir, name));
-  let db: Database.Database | undefined;
-  const files = paths.flatMap(path => [path, path + "-wal"]).map(path => ({ path, stamp: fileStamp(path) }));
-  const snapshot = { databasePath, files };
+export async function openStartupPreview(options: DataLocationResolverOptions, snapshot = snapshotLibrary(libraryFiles(options))) {
+  const paths = libraryFiles(options);
+  const { databasePath, files } = snapshot;
+  const lastFullCheckAt = consumeCleanCheck(snapshot);
   if (!files[0].stamp) return;
+  let db: Database.Database | undefined;
   try {
     db = new Database(databasePath, { readonly: true, fileMustExist: true });
     const version = db.pragma("data_version", { simple: true });
@@ -163,10 +142,10 @@ export async function openStartupPreview(options: DataLocationResolverOptions) {
     const index = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name=? AND tbl_name=?");
     if (!index.get("article_media_pending", "article_media") || !index.get("article_acquisitions_pending", "article_acquisitions")
       || !index.get("article_documents_quality", "article_documents")) return;
-    // An empty legacy installation is common. Validate it fully before
-    // preview. Non-empty candidates require the normal takeover protocol.
-    for (const path of paths.slice(1)) {
-      if (!fileStamp(path)) continue;
+    // Only previously validated empty (or absent) legacy locations may be
+    // reused, and only when their complete file stamps are unchanged.
+    for (const path of lastFullCheckAt ? [] : paths.slice(1)) {
+      if (!files.find(file => file.path === path)?.stamp) continue;
       // Avoid a second full scan of a large, populated legacy candidate.
       const legacy = new Database(path, { readonly: true, fileMustExist: true });
       try {
@@ -179,11 +158,11 @@ export async function openStartupPreview(options: DataLocationResolverOptions) {
     const reader = db;
     db = undefined;
     return {
-      snapshot,
+      snapshot: { ...snapshot, lastFullCheckAt },
       close: () => reader.close(),
       verify: () => {
-        const issue = reader.transaction(() => integrityIssue(reader))();
-        if (issue || reader.pragma("data_version", { simple: true }) !== version) throw new Error(issue ?? "资料库已变化。");
+        if (!lastFullCheckAt) verifyIntegrity(reader);
+        if (reader.pragma("data_version", { simple: true }) !== version) throw new Error("资料库已变化。");
         checkLibrarySnapshot(snapshot);
       }
     };
@@ -401,6 +380,21 @@ function integrityIssue(database: Database.Database): string | undefined {
   const rows = database.pragma("integrity_check") as Array<{ integrity_check?: string }>;
   if (rows.length !== 1 || rows[0].integrity_check !== "ok") return "SQLite 完整性检查失败。";
   if (database.prepare("PRAGMA foreign_key_check").get()) return "资料库存在外键一致性错误。";
+}
+
+export function verifyIntegrity(database: Database.Database): void {
+  const issue = database.transaction(() => integrityIssue(database))();
+  if (issue) throw new Error(issue);
+}
+
+/** A running writer may advance the WAL. Both checks see one read snapshot. */
+export function verifyActiveLibrary(snapshot: LibrarySnapshot): void {
+  checkLibraryIdentity(snapshot);
+  const reader = new Database(snapshot.databasePath, { readonly: true, fileMustExist: true });
+  try {
+    verifyIntegrity(reader);
+    checkLibraryIdentity(snapshot);
+  } finally { reader.close(); }
 }
 
 /** Opens a database read-only, without creating it or applying a migration. */

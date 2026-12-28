@@ -3,6 +3,7 @@ dist/
 release/
 *.sqlite
 *.sqlite-*
+*.sqlite.clean*
 .env
 .env.*
 !.env.example

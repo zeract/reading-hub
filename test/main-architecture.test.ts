@@ -34,7 +34,7 @@ describe("main-process boundaries", () => {
     expect(index).toContain('const LEGACY_USER_DATA_DIRECTORIES = ["Reading Hub", "Electron"] as const;');
     expect(bootstrap.indexOf("resolveStartupDatabasePath()")).toBeGreaterThanOrEqual(0);
     expect(bootstrap.indexOf("resolveStartupDatabasePath()")).toBeLessThan(bootstrap.indexOf("showStartupWindow()"));
-    expect(bootstrap.indexOf("resolveStartupDatabasePath()")).toBeLessThan(bootstrap.indexOf("createApplicationServices(databasePath)"));
+    expect(bootstrap.indexOf("resolveStartupDatabasePath()")).toBeLessThan(bootstrap.indexOf("createApplicationServices(preview.databasePath, preview)"));
   });
 
   it("keeps services alive through the renderer shutdown drain before closing SQLite", () => {

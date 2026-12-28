@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildSync, type BuildOptions } from "esbuild";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, renameSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import Sqlite from "better-sqlite3";
 import { ReadingDatabase } from "../src/main/database";
-import { StorageWorkerClient } from "../src/main/storage-worker-client";
+import { StorageWorkerClient, prepareStartupLibrary } from "../src/main/storage-worker-client";
+import { recordCleanShutdown } from "../src/main/library-checkpoint";
 import { withArticleDocument } from "../src/main/article-document";
 
 const directory=mkdtempSync(path.join(tmpdir(),"storage-worker-test-")), workerFile=path.join(directory,"worker.cjs");
@@ -274,7 +276,6 @@ it("does not enable a different database after a successful scan or create a rep
     try {
       await reader.openPreview();
       await validator.verifyPreview();
-      const { renameSync, existsSync } = await import("node:fs");
       renameSync(databasePath, databasePath + ".kept");
       await expect(reader.enableWrites()).rejects.toThrow("本地存储");
       await expect(reader.database("beginLibrarySession")).rejects.toThrow("本地存储");
@@ -282,4 +283,145 @@ it("does not enable a different database after a successful scan or create a rep
       expect(existsSync(databasePath + ".kept")).toBe(true);
     } finally { await reader.close(); }
   } finally { await validator.close(); }
+});
+
+async function startLibrary(root: string) {
+  const location = await prepareStartupLibrary({ canonicalDirectory: root, legacyDirectories: [] },
+    new StorageWorkerClient(undefined, startupWorkerFile));
+  if (location.kind !== "preview") throw new Error("Expected an active database");
+  const writer = new StorageWorkerClient(location.databasePath, workerFile, location.snapshot);
+  try {
+    await Promise.all([writer.openPreview(), location.verified]);
+    await writer.enableWrites();
+    return { writer, file: location.databasePath, location };
+  } catch (error) { await writer.close(); throw error; }
+}
+
+it("checkpoints a drained session, reuses one check across restarts, then verifies the upgraded database", async () => {
+  const root = path.join(directory, "quick-start");
+  const first = await startLibrary(root);
+  const checked = Date.now() - 100;
+  const file = first.file;
+  try {
+    expect(first.location.prepared?.kind).toBe("fresh");
+    const admitted = first.writer.database("beginLibrarySession", 101);
+    await first.writer.close();
+    await admitted;
+  } finally { await first.writer.close(); }
+  expect(first.writer.closedSnapshot).toBeDefined();
+  await recordCleanShutdown(first.writer.closedSnapshot!, checked);
+
+  for (const time of [102, 103]) {
+    const { writer, location } = await startLibrary(root);
+    try {
+      expect(location.snapshot.lastFullCheckAt).toBe(checked);
+      expect(await location.verified).toBe(checked);
+      expect(existsSync(file + ".clean")).toBe(false);
+      await Promise.all([writer.checkIntegrity(), writer.database("beginLibrarySession", time)]);
+    } finally { await writer.close(); }
+    await recordCleanShutdown(writer.closedSnapshot!, location.snapshot.lastFullCheckAt!);
+  }
+  const old = new Sqlite(file);
+  try {
+    expect(old.prepare("SELECT last_visit_at FROM library_state").get()).toEqual({ last_visit_at: 103 });
+    old.exec("DROP TABLE source_collection_state; ALTER TABLE entries DROP COLUMN recovery_collection; DELETE FROM schema_migrations WHERE version=23");
+  } finally { old.close(); }
+  const upgraded = await startLibrary(root);
+  try {
+    expect(upgraded.location.snapshot.lastFullCheckAt).toBeUndefined();
+    expect(existsSync(file + ".clean")).toBe(false);
+    const result = upgraded.location.prepared;
+    if (result?.kind !== "canonical" || !result.migrationBackupPath) throw new Error("Missing backup");
+    const backup = new Sqlite(result.migrationBackupPath, { readonly: true });
+    try { expect(backup.prepare("SELECT MAX(version) FROM schema_migrations").pluck().get()).toBe(22); }
+    finally { backup.close(); }
+    const db = new Sqlite(file, { readonly: true });
+    try {
+      expect(db.prepare("SELECT MAX(version) FROM schema_migrations").pluck().get()).toBe(23);
+      expect(db.prepare("SELECT last_visit_at FROM library_state").get()).toEqual({ last_visit_at: 103 });
+    } finally { db.close(); }
+  } finally { await upgraded.writer.close(); }
+});
+
+it("freezes the storage worker after a maintenance failure and refuses the same database on restart", async () => {
+  const root = path.join(directory, "corrupt-during-session");
+  const { writer, file } = await startLibrary(root);
+  try {
+    await writer.database("beginLibrarySession", 101);
+    const external = new Sqlite(file);
+    try { external.exec("PRAGMA foreign_keys=OFF; INSERT INTO article_acquisitions(entry_id) VALUES('orphan')"); }
+    finally { external.close(); }
+    await expect(writer.checkIntegrity()).rejects.toThrow("本地存储");
+    await expect(writer.database("beginLibrarySession", 102)).rejects.toThrow("本地存储");
+  } finally { await writer.close(); }
+  expect(writer.closedSnapshot).toBeUndefined();
+  await expect(startLibrary(root)).rejects.toThrow("本地存储");
+  const db = new Sqlite(file, { readonly: true });
+  try {
+    expect(db.prepare("SELECT last_visit_at FROM library_state").get()).toEqual({ last_visit_at: 101 });
+    expect(db.pragma("foreign_key_check")).toHaveLength(1);
+  } finally { db.close(); }
+});
+
+it.each(["external write", "pinned WAL"])("does not authorize a fast restart with %s", async fault => {
+  const root = path.join(directory, fault);
+  const { writer, file } = await startLibrary(root);
+  const other = new Sqlite(file);
+  try {
+    if (fault === "external write") other.exec("UPDATE library_state SET last_visit_at=70");
+    else other.exec("BEGIN; SELECT last_visit_at FROM library_state");
+    await writer.database("beginLibrarySession", 71);
+    await writer.close();
+    expect(writer.closedSnapshot).toBeUndefined();
+    if (other.inTransaction) other.exec("ROLLBACK");
+    expect(other.prepare("SELECT last_visit_at FROM library_state").pluck().get()).toBe(71);
+  } finally { other.close(); await writer.close(); }
+});
+
+it("keeps a missing database and orphaned logs intact across the blocking repair boundary", async () => {
+  const root = path.join(directory, "missing-before-repair");
+  const options = { canonicalDirectory: root, legacyDirectories: [] };
+  const worker = new StorageWorkerClient(undefined, startupWorkerFile);
+  try {
+    const { databasePath: file } = await worker.prepare(options);
+    const db = new Sqlite(file);
+    db.exec("DROP INDEX article_documents_quality");
+    db.close();
+    expect(await worker.preflight(options)).toBeUndefined();
+    renameSync(file, file + ".kept");
+    await expect(worker.prepare(options)).rejects.toThrow("本地存储");
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file + "-wal", "pending");
+    await expect(worker.prepare(options)).rejects.toThrow("本地存储");
+    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(file + "-wal", "utf8")).toBe("pending");
+  } finally { await worker.close(); }
+});
+
+it("recovers the committed WAL after an interrupted process and never replays an uncommitted write", async () => {
+  const root = path.join(directory, "interrupted");
+  const first = await startLibrary(root);
+  await first.writer.close();
+  await recordCleanShutdown(first.writer.closedSnapshot!, await first.location.verified);
+  const options = { canonicalDirectory: root, legacyDirectories: [] };
+  const admitted = await prepareStartupLibrary(options, new StorageWorkerClient(undefined, startupWorkerFile));
+  if (admitted.kind !== "preview") throw new Error("Expected a reader");
+  expect(await admitted.verified).toBe(admitted.snapshot.lastFullCheckAt);
+  expect(existsSync(first.file + ".clean")).toBe(false);
+  // Exit the isolated writer without closing SQLite, rolling back or issuing a
+  // new shutdown record. The next app must keep committed data in the WAL.
+  const child = spawnSync(process.execPath, ["-e", `
+    const Sqlite = require("better-sqlite3");
+    const db = new Sqlite(process.argv[1], { fileMustExist: true });
+    db.exec("UPDATE library_state SET last_visit_at=80; BEGIN; UPDATE library_state SET last_visit_at=90");
+    process.exit(18);
+  `, first.file], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 10000 });
+  expect(child.status).toBe(18);
+  expect(readFileSync(first.file + "-wal").length).toBeGreaterThan(0);
+  const restarted = await startLibrary(root);
+  try {
+    expect(restarted.location.snapshot.lastFullCheckAt).toBeUndefined();
+    expect(await restarted.writer.database("beginLibrarySession", 100)).toBe(80);
+  } finally { await restarted.writer.close(); }
+  expect(restarted.writer.closedSnapshot).toBeDefined();
 });

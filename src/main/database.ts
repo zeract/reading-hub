@@ -320,6 +320,7 @@ function subscriptionFromRow(row: SubscriptionRow, scope: SubscriptionScope = de
 
 export class ReadingDatabase {
   private readonly db: Database.Database;
+  private readonly openingDataVersion?: number;
   readonly rewrites: RewriteStore;
   readonly articles: ArticleStore;
   private readonly changeListeners = new Set<(revision: number) => void>();
@@ -405,6 +406,7 @@ export class ReadingDatabase {
     this.db = new Database(filePath, { readonly: mode === "readonly", fileMustExist: mode !== "initialize" });
     try {
       this.db.pragma("foreign_keys = ON");
+      if (mode === "verified") this.openingDataVersion = this.db.pragma("data_version", { simple: true }) as number;
       if (mode === "initialize") {
         this.db.pragma("journal_mode = WAL");
         migrateDatabaseSchema(this.db);
@@ -1426,6 +1428,17 @@ export class ReadingDatabase {
       headline: item.headline ?? null,
       followerCount: item.followerCount ?? null
     })))(followees);
+  }
+
+  /** Only the verified worker calls this, after draining its final request.
+   * data_version is comparable only on this connection. External commits or
+   * readers pinning the WAL disqualify the next fast start. */
+  checkpointForShutdown(): boolean {
+    const unchanged = () => this.db.pragma("data_version", { simple: true }) === this.openingDataVersion;
+    if (this.openingDataVersion === undefined || !unchanged()) return false;
+    this.db.pragma("busy_timeout = 0");
+    const [result] = this.db.pragma("wal_checkpoint(TRUNCATE)") as Array<{ busy: number; log: number }>;
+    return result.busy === 0 && result.log === 0 && unchanged();
   }
 
   close(): void {

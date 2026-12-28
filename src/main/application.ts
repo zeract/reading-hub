@@ -11,12 +11,15 @@ import { MainWindowLifecycle } from "./main-window-lifecycle";
 import { createShutdownHandler } from "./shutdown";
 import { publicRenderWorkers } from "./render-worker-pool";
 import { LIBRARY_FILE_NAME } from "./data-location-migration";
+import { recordCleanShutdown } from "./library-checkpoint";
+import { LibraryMaintenance } from "./library-maintenance";
 import { prepareStartupLibrary, type PreviewStartup } from "./storage-worker-client";
 
 let tray: Tray | undefined;
 let services: ApplicationServices | undefined;
 let servicesStartup: Promise<ApplicationServices> | undefined;
 let libraryStartup: ReturnType<typeof prepareStartupLibrary> | undefined;
+let libraryMaintenance: LibraryMaintenance | undefined;
 let drainIpc: (() => Promise<void>) | undefined;
 let quitting = false;
 let startupFailed = false;
@@ -89,13 +92,24 @@ async function closeApplicationServices(): Promise<void> {
   const location = await libraryStartup?.catch(() => undefined);
   const activeServices = services ?? await servicesStartup?.catch(() => undefined);
   activeServices?.beginShutdown();
+  const maintenanceDrain = libraryMaintenance?.stop();
   try {
     try { await drainIpc?.(); }
-    finally { await activeServices?.close(); }
+    finally {
+      await maintenanceDrain;
+      await activeServices?.close();
+    }
   } finally {
     if (location?.kind === "preview") await location.verified.catch(() => undefined);
     try { await publicRenderWorkers.close(); }
     finally { services = undefined; }
+  }
+  const snapshot = activeServices?.startupReader?.closedSnapshot;
+  const checked = libraryMaintenance?.lastFullCheckAt;
+  if (!startupFailed && snapshot && checked && location?.kind === "preview") {
+    await recordCleanShutdown(snapshot, checked).catch(() => {
+      console.warn("未能保存正常关闭记录，下次启动将完整检查资料库。");
+    });
   }
 }
 
@@ -230,7 +244,7 @@ async function bootstrap(): Promise<void> {
   if (location.status === "rejected") throw location.reason;
   if (serviceModule.status === "rejected") throw serviceModule.reason;
   if (ipcModule.status === "rejected") throw ipcModule.reason;
-  const { databasePath, preview } = location.value;
+  const preview = location.value;
   const { createApplicationServices } = serviceModule.value;
   const { registerIpcHandlers } = ipcModule.value;
   // Establish a non-activating native window before any disk/network work.
@@ -242,12 +256,9 @@ async function bootstrap(): Promise<void> {
 
   const icon = applicationIcon();
   if (process.platform === "darwin" && !icon.isEmpty()) app.dock?.setIcon(icon);
-  servicesStartup = preview ? createApplicationServices(databasePath, preview) : createApplicationServices(databasePath);
+  servicesStartup = createApplicationServices(preview.databasePath, preview);
   try { services = await servicesStartup; }
-  catch (error) {
-    if (preview) throw new DataLocationStartupError("无法安全打开本地资料库，已停止启动。请保留原目录并检查文件和权限。");
-    throw error;
-  }
+  catch { throw new DataLocationStartupError("无法安全打开本地资料库，已停止启动。请保留原目录并检查文件和权限。"); }
   if (quitting) return;
   drainIpc = registerIpcHandlers(services);
   mainRendererReady = true;
@@ -257,11 +268,20 @@ async function bootstrap(): Promise<void> {
   catch {
     throw new DataLocationStartupError("本地资料库检查或初始化失败，已停止后续操作。请保留资料目录，检查磁盘空间、文件权限和备份后重试。");
   }
+  const lastFullCheckAt = await preview.verified;
   if (quitting) return;
+  const storage = services.startupReader!;
+  libraryMaintenance = new LibraryMaintenance(lastFullCheckAt,
+    () => storage.checkIntegrity(), () => {
+      startupFailed = true;
+      services?.beginShutdown();
+      dialog.showErrorBox("Reading Hub 资料库检查失败", "已停止写入与同步。请保留资料目录，检查磁盘空间、文件权限和备份后重新启动。");
+      quitApplication();
+    });
   services.sync.start();
 }
 
-async function resolveStartupDatabasePath(): Promise<{ databasePath: string; preview?: PreviewStartup }> {
+async function resolveStartupDatabasePath(): Promise<PreviewStartup> {
   let resolution: Awaited<ReturnType<typeof prepareStartupLibrary>>;
   try {
     libraryStartup = prepareStartupLibrary({
@@ -276,12 +296,12 @@ async function resolveStartupDatabasePath(): Promise<{ databasePath: string; pre
   if (resolution.kind === "blocked" || resolution.kind === "ambiguous") {
     throw new DataLocationStartupError(`${resolution.message}\n\n当前资料目录：${resolution.canonicalDirectory}\n请保留当前与历史目录，勿删除、覆盖或重新订阅后再重试。`);
   }
-  if (resolution.kind === "migrated") {
+  if (resolution.prepared?.kind === "migrated") {
     console.info("Reading Hub 已安全接管历史本地资料库；原目录和升级前备份已保留。");
-  } else if (resolution.kind === "canonical" && resolution.migrationBackupPath) {
+  } else if (resolution.prepared?.kind === "canonical" && resolution.prepared.migrationBackupPath) {
     console.info("Reading Hub 已在升级数据库结构前创建本地备份。");
   }
-  return { databasePath: resolution.databasePath, preview: resolution.kind === "preview" ? resolution : undefined };
+  return resolution;
 }
 
 async function runReaderAudit(): Promise<void> {

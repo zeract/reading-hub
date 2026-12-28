@@ -20,14 +20,14 @@ import { SourceService } from "./source-service";
 import { SyncManager } from "./sync-manager";
 import { ZhihuConnector } from "./zhihu";
 import { ZhihuFollowConnector } from "./zhihu-follow";
-import { checkLibrarySnapshot } from "./data-location-migration";
+import { checkLibrarySnapshot } from "./library-checkpoint";
 import { StorageWorkerClient, type PreviewStartup } from "./storage-worker-client";
 
 /** Main-process dependencies assembled once at application startup. */
 export interface ApplicationServices {
   /** Local queries can run while this settles. No other IPC is admitted. */
   ready?: Promise<void>;
-  startupReader?: Pick<StorageWorkerClient, "query">;
+  startupReader?: Pick<StorageWorkerClient, "query" | "checkIntegrity" | "closedSnapshot">;
   database: ReadingDatabase;
   http: PublicHttpClient;
   secrets: SecretStore;
@@ -70,7 +70,10 @@ export async function createApplicationServices(databasePath: string, preview?: 
       });
       services.startupReader = storage;
       services.ready = ready;
-      void ready.catch(() => undefined);
+      // Upgrades, ownership resolution and legacy cleanup must still finish
+      // before the first IPC request can observe their result.
+      if (preview.prepared) await ready;
+      else void ready.catch(() => undefined);
     } else {
       await initializeServices(services);
     }

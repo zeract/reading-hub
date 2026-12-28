@@ -5,7 +5,11 @@ import {SyncCancelledError} from "./sync-state";
 import { Worker } from "node:worker_threads";
 import path from "node:path";
 import type { ArticleStore } from "./persistence/article-store";
-import type { DataLocationResolverOptions, DataLocationResolution, LibrarySnapshot } from "./data-location-migration";
+import type { DataLocationResolverOptions, DataLocationResolution } from "./data-location-migration";
+import type { LibrarySnapshot } from "./library-checkpoint";
+
+type RejectedLocation = Extract<DataLocationResolution, { kind: "ambiguous" | "blocked" }>;
+type PreparedLocation = Exclude<DataLocationResolution, RejectedLocation> & { snapshot: LibrarySnapshot };
 
 type StoreMethod = keyof ArticleStore;
 type Pending = { resolve(value: unknown): void; reject(error: Error): void };
@@ -21,11 +25,14 @@ export class StorageWorkerClient {
   private failure?: Error;
   private closePromise?: Promise<void>;
   private exited = Promise.resolve();
+  private readonly integrityFailed = new Int32Array(new SharedArrayBuffer(4));
+  private checkpoint?: LibrarySnapshot;
+  get closedSnapshot(): LibrarySnapshot | undefined { return this.checkpoint; }
   constructor(private readonly databasePath?: string, private readonly workerFile = path.join(__dirname, "storage-worker.js"),
     private readonly preview?: LibrarySnapshot) {}
   private connect(): void {
     if (this.worker) return;
-    const worker = this.worker = new Worker(this.workerFile, { workerData: { databasePath: this.databasePath, preview: this.preview } });
+    const worker = this.worker = new Worker(this.workerFile, { workerData: { databasePath: this.databasePath, preview: this.preview, integrityFailed: this.integrityFailed } });
     worker.on("message", (reply: { id: number; value?: unknown; error?: "content" | "storage" | "cancelled" | "domain"; message?: string }) => {
       const task = this.pending.get(reply.id);
       if (!task) return;
@@ -52,13 +59,24 @@ export class StorageWorkerClient {
   rewrite<K extends RewriteMethod>(method:K,...args:Parameters<RewriteStore[K]>):Promise<ReturnType<RewriteStore[K]>>{
     return this.send("rewrite:"+method,args) as Promise<ReturnType<RewriteStore[K]>>;
   }
-  prepare(options: Omit<DataLocationResolverOptions, "now">): Promise<DataLocationResolution> {
-    return this.send("prepare", [options]) as Promise<DataLocationResolution>;
+  prepare(options: Omit<DataLocationResolverOptions, "now">): Promise<PreparedLocation | RejectedLocation> {
+    return this.send("prepare", [options]) as Promise<PreparedLocation | RejectedLocation>;
   }
   preflight(options: Omit<DataLocationResolverOptions, "now">): Promise<LibrarySnapshot | undefined> {
     return this.send("preflight", [options]) as Promise<LibrarySnapshot | undefined>;
   }
-  async verifyPreview(): Promise<void> { await this.send("verifyPreview", []); }
+  verifyPreview(): Promise<number> { return this.send("verifyPreview", []) as Promise<number>; }
+  async checkIntegrity(): Promise<void> {
+    if (!this.preview || this.closing || this.failure) throw new Error(STORAGE_ERROR);
+    const validator = new StorageWorkerClient(undefined, this.workerFile);
+    try {
+      try { await validator.send("checkActive", [this.preview, this.integrityFailed]); }
+      finally { await validator.close(); }
+    } catch (error) {
+      Atomics.store(this.integrityFailed, 0, 1);
+      throw error;
+    }
+  }
   async openPreview(): Promise<void> { await this.send("openPreview", []); }
   async enableWrites(): Promise<void> { await this.send("enableWrites", []); }
   private send(method: string, args: unknown[], closing = false): Promise<unknown> {
@@ -84,25 +102,38 @@ export class StorageWorkerClient {
     if (!this.closePromise) {
       this.closing = true;
       this.closePromise = (async () => {
-        try { if (this.worker && !this.failure) await this.send("close", [], true); }
+        let snapshot: LibrarySnapshot | undefined;
+        try { if (this.worker && !this.failure) snapshot = await this.send("close", [], true) as LibrarySnapshot | undefined; }
         finally { await this.exited; }
         if (this.failure) throw this.failure;
+        this.checkpoint = snapshot;
       })();
     }
     return this.closePromise;
   }
 }
 
-export type PreviewStartup = { kind: "preview"; databasePath: string; snapshot: LibrarySnapshot; verified: Promise<void> };
+export type PreviewStartup = {
+  kind: "preview";
+  databasePath: string;
+  snapshot: LibrarySnapshot;
+  /** Time of the last successful full scan, never the time of a fast start. */
+  verified: Promise<number>;
+  prepared?: PreparedLocation;
+};
 
 /** The full scan stays on a separate worker so reads never queue behind it.
  * A prepared library has already completed all required checks and upgrades. */
-export async function prepareStartupLibrary(options: Omit<DataLocationResolverOptions, "now">): Promise<DataLocationResolution | PreviewStartup> {
-  const worker = new StorageWorkerClient();
+export async function prepareStartupLibrary(options: Omit<DataLocationResolverOptions, "now">,
+  worker = new StorageWorkerClient()): Promise<RejectedLocation | PreviewStartup> {
   let background = false;
   try {
     const snapshot = await worker.preflight(options);
-    if (!snapshot) return await worker.prepare(options);
+    if (!snapshot) {
+      const prepared = await worker.prepare(options);
+      if (prepared.kind === "blocked" || prepared.kind === "ambiguous") return prepared;
+      return { kind: "preview", databasePath: prepared.databasePath, snapshot: prepared.snapshot, verified: Promise.resolve(Date.now()), prepared };
+    }
     const verified = worker.verifyPreview().finally(() => worker.close());
     // An invalid small database may fail before the service modules load.
     void verified.catch(() => undefined);
