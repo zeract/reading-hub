@@ -23,9 +23,12 @@ const fixturePath = path.join(await mkdtemp(path.join(tmpdir(), "reading-hub-vis
 // exercise the same DOM/CSS contract that users see.
 const katexCss = (await readFile(path.join(root, "node_modules/katex/dist/katex.min.css"), "utf8")).replaceAll("url(fonts/", `url(${pathToFileURL(path.join(root, "node_modules/katex/dist/fonts")).href}/`);
 const outputDirectory = process.env.READING_HUB_VISUAL_OUTPUT;
+const { initialMainWindowSize } = require(path.join(root, "dist/main/main/main-window-lifecycle.js"));
 const viewports = [
   { name: "compact", width: 1024, height: 768, zoom: 1 },
-  { name: "default", width: 1280, height: 800, zoom: 1 },
+  { name: "small-display", ...initialMainWindowSize({ width: 1180, height: 800 }), zoom: 1 },
+  { name: "medium", width: 1280, height: 800, zoom: 1 },
+  { name: "default", ...initialMainWindowSize({ width: 1920, height: 960 }), zoom: 1 },
   { name: "wide-large-text", width: 1440, height: 900, zoom: 1.25 },
   { name: "ultra-wide", width: 1720, height: 960, zoom: 1 },
   // Reader preferences affect the article independently of Chromium zoom.
@@ -77,7 +80,7 @@ function page(mathJaxSvg, { preset = "reading", fontScale = 1 }) {
     <section class="reader-view reader--scientific" data-reader-preset="${preset}" style="--reader-font-scale: ${fontScale}">
       <header class="reader-toolbar"><div class="reader-version-tabs" role="tablist" aria-label="阅读版本"><button role="tab" aria-selected="true">原文</button><button role="tab" aria-selected="false">中文改写</button></div><div class="reader-toolbar-center"><div class="reader-toolbar-settings"><div class="reader-language-switcher" id="reader-language-switcher"><button>English</button><button class="selected">中文</button></div></div></div><div class="reader-toolbar-actions"><button class="toolbar-icon-button favorite-button is-favorite">★</button><button class="toolbar-icon-button ai-toggle">✦</button><button class="toolbar-icon-button reader-focus-toggle" aria-pressed="false">⛶</button><button class="toolbar-icon-button external-button">↗</button></div></header>
       <div class="reader-workspace reader-workspace--assistant"><div class="reader-scroll"><article class="reader-article"><header><p class="reader-byline"><span>视觉回归夹具</span><span>作者 · 2026-12-28</span></p><h1>中文长标题与数学公式布局</h1></header><aside class="reader-content-notice" id="feed-summary-notice">正在显示订阅 Feed 提供的内容摘要。原页受 robots 限制，完整原文可在浏览器中打开。</aside><div class="article-body">
-        <p>这段内容用于检查文字、图片、表格和公式编号在不同窗口与字号下不会错误重叠或撑破阅读列。</p>
+        <p lang="zh-CN">正文（示例<span id="prose-punctuation">），</span>用于检查文字、图片、表格和公式编号在不同窗口与字号下不会错误重叠或撑破阅读列。</p>
         ${normalFormula}
         ${wideFormula}
         ${mathJaxFormula}
@@ -191,6 +194,7 @@ async function auditViewport(window, viewport, mathJaxSvg) {
           availableWidth: scroll.clientWidth,
           overflow: scroll.scrollWidth > scroll.clientWidth + 1,
           articleWidth: article.getBoundingClientRect().width,
+          punctuationWidth: body.querySelector('#prose-punctuation').getBoundingClientRect().width,
           shortRowWidth: shortRow?.getBoundingClientRect().width,
           tableScroll: table.scrollWidth > table.clientWidth,
           codeScroll: code.scrollWidth > code.clientWidth,
@@ -507,6 +511,8 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   const leading = compact ? 1.7 : (narrow ? 1.78 : 1.85);
   const matchesPixels = (value, expected) => Math.abs(value - expected) <= .05;
   if (!type || type.overflow || Math.abs(type.articleWidth - Math.min(732, type.availableWidth - (narrow ? 35.2 : 48))) > 1) failures.push("阅读列宽度或边距异常");
+  if (viewport.name === "default" && !matchesPixels(type?.articleWidth, 732)) failures.push("默认三栏窗口未给正文留足 732px");
+  if (!matchesPixels(type?.punctuationWidth, 2 * bodySize)) failures.push("相邻全角标点未保留两个字宽");
   if (!type || type.background !== "rgb(255, 255, 255)" || type.color !== "rgb(17, 17, 17)") failures.push("阅读器底色或正文颜色异常");
   if (!type?.tableScroll || (!narrow && !(type.shortRowWidth >= type.articleWidth - 2))) failures.push("常规表格未铺满宽栏或宽表格无法独立滚动");
   if (!type?.codeScroll || type.codeBackground !== "rgb(247, 247, 247)") failures.push("超宽代码未在浅色代码块内独立滚动");

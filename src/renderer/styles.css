@@ -346,7 +346,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .reader-cover, .article-body img { display: block; width: auto; height: auto; max-width: min(100%, 34em); object-fit: contain; }
 .reader-cover { max-height: min(320px,38vh); margin: 0 auto 30px; }
-.article-body { color: var(--ink); font-family: var(--font-reading); line-height: var(--reader-line-height); overflow-wrap: anywhere; }
+.article-body { color: var(--ink); font-family: var(--font-reading); line-height: var(--reader-line-height); text-spacing-trim: space-all; overflow-wrap: anywhere; }
 /* The scrollport is the inline-size container. Use the current font, column
    and line height until a block has a measured size. Keep list markers visible. */
 @supports (contain-intrinsic-block-size: auto calc(round(up, 2em / 1em, 1) * 1lh)) {

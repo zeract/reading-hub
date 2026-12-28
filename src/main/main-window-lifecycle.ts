@@ -1,3 +1,10 @@
+/** Size new windows only. Restoring an existing window must keep its user-selected bounds. */
+export function initialMainWindowSize(workArea: { width: number; height: number }) {
+  const width = Math.min(1300, workArea.width);
+  const height = Math.min(800, workArea.height);
+  return { width, height, minWidth: Math.min(860, width), minHeight: Math.min(600, height) };
+}
+
 /**
  * The small subset of BrowserWindow used to decide whether Reading Hub may
  * take foreground focus. Keeping it independent of Electron makes the

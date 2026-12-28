@@ -1,5 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import { MainWindowLifecycle, type MainWindowHandle } from "../src/main/main-window-lifecycle";
+import { initialMainWindowSize, MainWindowLifecycle, type MainWindowHandle } from "../src/main/main-window-lifecycle";
+
+describe("initial main window size", () => {
+  it.each([
+    [1920, 960, 1300, 800, 860, 600],
+    [1180, 900, 1180, 800, 860, 600],
+    [1440, 720, 1300, 720, 860, 600],
+    [800, 560, 800, 560, 800, 560]
+  ])("fits the %i × %i work area", (availableWidth, availableHeight, width, height, minWidth, minHeight) => {
+    expect(initialMainWindowSize({ width: availableWidth, height: availableHeight }))
+      .toEqual({ width, height, minWidth, minHeight });
+  });
+});
 
 class WindowStub implements MainWindowHandle {
   destroyed = false;

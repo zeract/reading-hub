@@ -1,13 +1,13 @@
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { app, BrowserWindow, Menu, Tray, dialog, nativeImage } from "electron";
+import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, screen } from "electron";
 import { IPC_CHANNELS } from "../shared/ipc";
 import type { ApplicationServices } from "./app-services";
 import { configureChromiumNetwork } from "./network";
 import type { ReaderAuditProgress, ReaderAuditResult } from "./reader-audit";
 import { installDevelopmentSupervisorGuard } from "./dev-supervisor";
-import { MainWindowLifecycle } from "./main-window-lifecycle";
+import { initialMainWindowSize, MainWindowLifecycle } from "./main-window-lifecycle";
 import { createShutdownHandler } from "./shutdown";
 import { publicRenderWorkers } from "./render-worker-pool";
 import { LIBRARY_FILE_NAME } from "./data-location-migration";
@@ -148,10 +148,7 @@ function createWindow(): BrowserWindow {
     // user deliberately switched macOS Spaces in the meantime. The lifecycle
     // controller decides whether this instance is shown inactive or focused.
     show: false,
-    width: 1180,
-    height: 800,
-    minWidth: 860,
-    minHeight: 600,
+    ...initialMainWindowSize(screen.getPrimaryDisplay().workAreaSize),
     title: APPLICATION_NAME,
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     icon: applicationIcon(),
