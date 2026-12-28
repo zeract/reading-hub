@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Sqlite from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReadingDatabase } from "../src/main/database";
 import { libraryFiles, openStartupPreview } from "../src/main/data-location-migration";
-import { consumeCleanCheck, recordCleanShutdown, snapshotLibrary } from "../src/main/library-checkpoint";
+import { checkLibrarySnapshot, checkPreviewSnapshot, consumeCleanCheck, recordCleanShutdown, snapshotLibrary } from "../src/main/library-checkpoint";
 import { FULL_CHECK_INTERVAL_MS } from "../src/main/library-maintenance";
 
 let directory: string;
@@ -78,6 +78,30 @@ it.each(["expired", "rollback", "truncated", "edited", "copy", "journal", "WAL",
     expect(existsSync(path)).toBe(false);
   }
 );
+
+it("never treats metadata drift as a write grant or permits a second change during revalidation", async () => {
+  chmodSync(file, 0o600);
+  const fast = { ...snapshot(), lastFullCheckAt: Date.now() };
+  chmodSync(file, 0o640);
+  const candidate = checkPreviewSnapshot(fast)!;
+  expect(candidate.lastFullCheckAt).toBeUndefined();
+  expect(() => checkLibrarySnapshot(fast)).toThrow();
+  expect(() => checkLibrarySnapshot(candidate)).not.toThrow();
+  chmodSync(file, 0o600);
+  expect(() => checkPreviewSnapshot(candidate)).toThrow();
+  await expect(recordCleanShutdown(fast, fast.lastFullCheckAt)).rejects.toThrow();
+  expect(existsSync(file + ".clean")).toBe(false);
+});
+
+it.each(["legacy", "journal"])("keeps checking %s after a main file status change", fault => {
+  const fast = { ...snapshot(), lastFullCheckAt: Date.now() };
+  chmodSync(file, 0o600);
+  if (fault === "legacy") {
+    mkdirSync(join(directory, "old"));
+    new ReadingDatabase(libraryFiles(options())[1]).close();
+  } else writeFileSync(file + "-journal", "pending");
+  expect(() => checkPreviewSnapshot(fast)).toThrow();
+});
 
 it("never publishes after a late file change, and never overwrites a blocked marker path", async () => {
   const before = snapshot();

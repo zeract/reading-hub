@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
-import { checkLibraryIdentity, checkLibrarySnapshot, consumeCleanCheck, snapshotLibrary, type LibrarySnapshot } from "./library-checkpoint";
+import { checkLibraryIdentity, checkLibrarySnapshot, checkPreviewSnapshot, consumeCleanCheck, legacyLibraryFiles, snapshotLibrary, type LibrarySnapshot } from "./library-checkpoint";
+import { StorageFailure } from "./storage-failure";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -122,9 +123,12 @@ export function libraryFiles(options: DataLocationResolverOptions): string[] {
  * preparation. This worker keeps its reader open until both checks finish.
  * Never re-run discovery, repair or migration after exposing a preview. */
 export async function openStartupPreview(options: DataLocationResolverOptions, snapshot = snapshotLibrary(libraryFiles(options))) {
-  const paths = libraryFiles(options);
-  const { databasePath, files } = snapshot;
-  const lastFullCheckAt = consumeCleanCheck(snapshot);
+  return inspectPreview({ ...snapshot, lastFullCheckAt: consumeCleanCheck(snapshot) });
+}
+
+/** No clean-token consumption, creation, migration or repair on revalidation. */
+export async function inspectPreview(snapshot: LibrarySnapshot) {
+  const { databasePath, files, lastFullCheckAt } = snapshot;
   if (!files[0].stamp) return;
   let db: Database.Database | undefined;
   try {
@@ -144,8 +148,8 @@ export async function openStartupPreview(options: DataLocationResolverOptions, s
       || !index.get("article_documents_quality", "article_documents")) return;
     // Only previously validated empty (or absent) legacy locations may be
     // reused, and only when their complete file stamps are unchanged.
-    for (const path of lastFullCheckAt ? [] : paths.slice(1)) {
-      if (!files.find(file => file.path === path)?.stamp) continue;
+    for (const { path, stamp } of lastFullCheckAt ? [] : legacyLibraryFiles(snapshot)) {
+      if (!stamp) continue;
       // Avoid a second full scan of a large, populated legacy candidate.
       const legacy = new Database(path, { readonly: true, fileMustExist: true });
       try {
@@ -154,16 +158,16 @@ export async function openStartupPreview(options: DataLocationResolverOptions, s
       const old = await inspectLibrary(path);
       if (!isValidLibrary(old) || isNonEmpty(old.counts)) return;
     }
-    checkLibrarySnapshot(snapshot);
+    checkPreviewSnapshot(snapshot);
     const reader = db;
     db = undefined;
     return {
-      snapshot: { ...snapshot, lastFullCheckAt },
+      snapshot,
       close: () => reader.close(),
       verify: () => {
         if (!lastFullCheckAt) verifyIntegrity(reader);
-        if (reader.pragma("data_version", { simple: true }) !== version) throw new Error("资料库已变化。");
-        checkLibrarySnapshot(snapshot);
+        if (reader.pragma("data_version", { simple: true }) !== version) throw new StorageFailure("changed");
+        checkPreviewSnapshot(snapshot);
       }
     };
   } finally {
@@ -376,15 +380,15 @@ function isLibraryCounts(value: unknown): value is LibraryCounts {
     .every((key) => typeof (value as Record<string, unknown>)[key] === "number"));
 }
 
-function integrityIssue(database: Database.Database): string | undefined {
+function integrityIssue(database: Database.Database): "integrity" | "foreignKey" | undefined {
   const rows = database.pragma("integrity_check") as Array<{ integrity_check?: string }>;
-  if (rows.length !== 1 || rows[0].integrity_check !== "ok") return "SQLite 完整性检查失败。";
-  if (database.prepare("PRAGMA foreign_key_check").get()) return "资料库存在外键一致性错误。";
+  if (rows.length !== 1 || rows[0].integrity_check !== "ok") return "integrity";
+  if (database.prepare("PRAGMA foreign_key_check").get()) return "foreignKey";
 }
 
 export function verifyIntegrity(database: Database.Database): void {
   const issue = database.transaction(() => integrityIssue(database))();
-  if (issue) throw new Error(issue);
+  if (issue) throw new StorageFailure(issue);
 }
 
 /** A running writer may advance the WAL. Both checks see one read snapshot. */
@@ -410,7 +414,8 @@ export async function inspectLibrary(filePath: string): Promise<LibraryInspectio
   try {
     database = new Database(filePath, { readonly: true, fileMustExist: true });
     const issue = integrityIssue(database);
-    if (issue) return { path: filePath, state: "invalid", issue };
+    if (issue) return { path: filePath, state: "invalid",
+      issue: issue === "integrity" ? "SQLite 完整性检查失败。" : "资料库存在外键一致性错误。" };
     if (!hasTable(database, "sources") || !hasTable(database, "entries")) {
       return { path: filePath, state: "invalid", issue: "该文件不是 Reading Hub 资料库。" };
     }

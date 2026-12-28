@@ -7,8 +7,9 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { ArticleStore } from "./persistence/article-store";
 import { migrateDatabaseSchema } from "./persistence/schema";
-import { libraryFiles, openStartupPreview, resolveDataLocation, verifyActiveLibrary, type DataLocationResolverOptions } from "./data-location-migration";
-import { checkLibraryIdentity, checkLibrarySnapshot, consumeCleanCheck, snapshotLibrary, updatedLibrarySnapshot, type LibrarySnapshot } from "./library-checkpoint";
+import { inspectPreview, libraryFiles, openStartupPreview, resolveDataLocation, verifyActiveLibrary, type DataLocationResolverOptions } from "./data-location-migration";
+import { checkLibraryIdentity, checkLibrarySnapshot, checkPreviewSnapshot, consumeCleanCheck, snapshotLibrary, updatedLibrarySnapshot, type LibrarySnapshot } from "./library-checkpoint";
+import { StorageFailure, storageFailureKind } from "./storage-failure";
 
 const methods = new Set<keyof ArticleStore>([
   "read", "save", "documentVersion", "commitRead", "releaseAttempt", "finishAttempt", "acquisitionState", "excerptRecoveryVersion", "stopExcerptRecovery", "saveRecoveredOriginal", "registerImage", "ownsImage", "hasOriginal", "hasOriginalForUrl", "reuseImage",
@@ -20,6 +21,7 @@ let database: ReadingDatabase | undefined;
 let inspection: Awaited<ReturnType<typeof openStartupPreview>>;
 const startup: LibrarySnapshot | undefined = workerData.preview;
 let preview = startup;
+let pendingRecheck: string | undefined;
 let storageFault = false;
 let pendingPreparation: LibrarySnapshot | undefined;
 const previewMethods = new Set(["read", "imageBytes", "excerptRecoveryVersion", "rewrite:get",
@@ -29,10 +31,26 @@ async function openServingDatabase(): Promise<ReadingDatabase> {
   if (!database) {
     // The short-lived validator never loads document parsers.
     const { ReadingDatabase } = await import("./database");
-    if (preview) checkLibrarySnapshot(preview);
+    if (preview) checkPreviewSnapshot(preview);
     database = new ReadingDatabase(workerData.databasePath, preview ? "readonly" : "initialize");
   }
   return database;
+}
+
+async function enableWrites(snapshot: LibrarySnapshot): Promise<LibrarySnapshot | undefined> {
+  const { ReadingDatabase } = await import("./database");
+  const changed = checkPreviewSnapshot(snapshot);
+  if (changed) return changed;
+  const writer = new ReadingDatabase(snapshot.databasePath, "verified");
+  try {
+    const changedOnOpen = checkPreviewSnapshot(snapshot);
+    if (changedOnOpen) return changedOnOpen;
+    database?.close();
+    database = writer;
+    preview = undefined;
+  } finally {
+    if (database !== writer) writer.close();
+  }
 }
 async function prepareLibrary(options: DataLocationResolverOptions) {
   const paths = libraryFiles(options);
@@ -107,6 +125,13 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
         inspection = await openStartupPreview(options, initial);
         if (!inspection) pendingPreparation = initial;
         value = inspection?.snapshot;
+      } else if (request.method === "recheckPreview") {
+        const [candidate] = request.args as [LibrarySnapshot];
+        if (workerData.databasePath || inspection || candidate.lastFullCheckAt !== undefined) throw new Error();
+        inspection = await inspectPreview(candidate);
+        if (!inspection) throw new StorageFailure("changed");
+        inspection.verify();
+        value = Date.now();
       } else if (request.method === "verifyPreview") {
         if (!inspection) throw new Error();
         inspection.verify();
@@ -115,19 +140,15 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
         if (!preview || preview.databasePath !== workerData.databasePath) throw new Error();
         await openServingDatabase();
       } else if (request.method === "enableWrites") {
-        if (!preview || preview.databasePath !== workerData.databasePath) throw new Error();
-        const { ReadingDatabase } = await import("./database");
-        checkLibrarySnapshot(preview);
-        const writer = new ReadingDatabase(preview.databasePath, "verified");
-        try {
-          checkLibrarySnapshot(preview);
-          database?.close();
-        } catch (error) {
-          writer.close();
-          throw error;
+        if (!preview || preview.databasePath !== workerData.databasePath || request.args[0] !== pendingRecheck) throw new Error();
+        const candidate = await enableWrites(preview);
+        if (candidate) {
+          // Bind the only remaining handoff to the exact files seen here.
+          // The candidate has no fast-check evidence, so any further drift fails.
+          preview = candidate;
+          pendingRecheck = candidate.files[0].stamp;
+          value = candidate;
         }
-        database = writer;
-        preview = undefined;
       } else if (request.method === "prepare") {
         if (workerData.databasePath || inspection) throw new Error();
         value = await prepareLibrary(request.args[0] as DataLocationResolverOptions);
@@ -152,6 +173,7 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
       if (error instanceof Database.SqliteError && !error.code.startsWith("SQLITE_CONSTRAINT")) storageFault = true;
       // Never return SQLite paths, bound parameters or source/model payloads.
       parentPort!.postMessage({ id: request.id, error: error instanceof Error && libraryWriteErrors.some(message=>message===error.message) ? "domain" : error instanceof SyncCancelledError ? "cancelled" : error instanceof ArticlePersistenceContentError ? "content" : "storage",
+        kind: storageFailureKind(error),
         ...(error instanceof ArticlePersistenceContentError || error instanceof Error && libraryWriteErrors.some(message=>message===error.message) ? { message: error.message } : {}) });
     }
   });

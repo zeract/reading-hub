@@ -14,6 +14,7 @@ import { LIBRARY_FILE_NAME } from "./data-location-migration";
 import { recordCleanShutdown } from "./library-checkpoint";
 import { LibraryMaintenance } from "./library-maintenance";
 import { prepareStartupLibrary, type PreviewStartup } from "./storage-worker-client";
+import { LibraryStartupFailure } from "./storage-failure";
 
 let tray: Tray | undefined;
 let services: ApplicationServices | undefined;
@@ -204,6 +205,7 @@ function loadMainRenderer(window: BrowserWindow): void {
     : window.loadFile(path.join(app.getAppPath(), "dist", "renderer", "index.html"));
   void load.catch((error: unknown) => {
     rendererLoadedWindows.delete(window);
+    if (quitting || startupFailed || window.isDestroyed()) return;
     console.error("Reading Hub renderer failed to load:", error instanceof Error ? error.message : String(error));
   });
 }
@@ -258,17 +260,20 @@ async function bootstrap(): Promise<void> {
   if (process.platform === "darwin" && !icon.isEmpty()) app.dock?.setIcon(icon);
   servicesStartup = createApplicationServices(preview.databasePath, preview);
   try { services = await servicesStartup; }
-  catch { throw new DataLocationStartupError("无法安全打开本地资料库，已停止启动。请保留原目录并检查文件和权限。"); }
+  catch (error) {
+    if (error instanceof LibraryStartupFailure) throw error;
+    throw new DataLocationStartupError("无法安全打开本地资料库，已停止启动。请保留原目录并检查文件和权限。");
+  }
   if (quitting) return;
   drainIpc = registerIpcHandlers(services);
   mainRendererReady = true;
   loadMainRenderer(startupWindow);
   createTray();
   try { await services.ready; }
-  catch {
-    throw new DataLocationStartupError("本地资料库检查或初始化失败，已停止后续操作。请保留资料目录，检查磁盘空间、文件权限和备份后重试。");
+  catch (error) {
+    throw error instanceof LibraryStartupFailure ? error : new LibraryStartupFailure("初始化服务", error);
   }
-  const lastFullCheckAt = await preview.verified;
+  const lastFullCheckAt = services.lastFullCheckAt ?? await preview.verified;
   if (quitting) return;
   const storage = services.startupReader!;
   libraryMaintenance = new LibraryMaintenance(lastFullCheckAt,
@@ -390,7 +395,7 @@ if (!ownsReaderInstance) {
       // audit-mode finalizer close the process after the diagnostic has flushed.
       return;
     }
-    const support = error instanceof DataLocationStartupError ? "" : "\n\n请运行 npm run rebuild:electron 后重试。";
+    const support = error instanceof DataLocationStartupError || error instanceof LibraryStartupFailure ? "" : "\n\n请运行 npm run rebuild:electron 后重试。";
     dialog.showErrorBox("Reading Hub 无法启动", `${message}${support}`);
     if (!readerAuditMode) {
       // A visible read-only window may already own IPC and storage work.

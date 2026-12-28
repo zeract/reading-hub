@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildSync, type BuildOptions } from "esbuild";
-import { existsSync, renameSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, renameSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import Sqlite from "better-sqlite3";
 import { ReadingDatabase } from "../src/main/database";
 import { StorageWorkerClient, prepareStartupLibrary } from "../src/main/storage-worker-client";
-import { recordCleanShutdown } from "../src/main/library-checkpoint";
+import { recordCleanShutdown, snapshotLibrary } from "../src/main/library-checkpoint";
 import { withArticleDocument } from "../src/main/article-document";
 
 const directory=mkdtempSync(path.join(tmpdir(),"storage-worker-test-")), workerFile=path.join(directory,"worker.cjs");
@@ -377,6 +377,103 @@ it("checkpoints a drained session, reuses one check across restarts, then verifi
       expect(db.prepare("SELECT last_visit_at FROM library_state").get()).toEqual({ last_visit_at: 103 });
     } finally { db.close(); }
   } finally { await upgraded.writer.close(); }
+});
+
+async function fastPreviewWithVisit(invalidForeignKey = false) {
+  const root = mkdtempSync(path.join(directory, "handoff-"));
+  const { writer, file } = await startLibrary(root);
+  try { await writer.database("beginLibrarySession", 101); }
+  finally { await writer.close(); }
+  const checked = Date.now() - 1000;
+  if (invalidForeignKey) {
+    // Simulate stale trust in a damaged file. A fresh integrity scan must
+    // catch this even though the test marker admits a fast preview.
+    const external = new Sqlite(file);
+    try { external.exec("PRAGMA foreign_keys=OFF; INSERT INTO article_acquisitions(entry_id) VALUES('orphan')"); }
+    finally { external.close(); }
+    await recordCleanShutdown(snapshotLibrary([file]), checked);
+  } else {
+    await recordCleanShutdown(writer.closedSnapshot!, checked);
+  }
+  const location = await prepareStartupLibrary({ canonicalDirectory: root, legacyDirectories: [] },
+    new StorageWorkerClient(undefined, startupWorkerFile));
+  if (location.kind !== "preview") throw new Error("Expected a fast preview");
+  expect(location.snapshot.lastFullCheckAt).toBe(checked);
+  expect(await location.verified).toBe(checked);
+  return { file, reader: new StorageWorkerClient(file, workerFile, location.snapshot) };
+}
+
+function changeStatusTimeOnly(file: string) {
+  const before = statSync(file, { bigint: true });
+  const mode = Number(before.mode & 0o777n);
+  chmodSync(file, mode & ~0o200);
+  chmodSync(file, mode);
+  const after = statSync(file, { bigint: true });
+  expect(after.ctimeNs).not.toBe(before.ctimeNs);
+  expect(after).toMatchObject({ dev: before.dev, ino: before.ino, mode: before.mode, size: before.size, mtimeNs: before.mtimeNs });
+}
+
+function expectStoredVisit(file: string, visit: number, foreignKeyIssues = 0) {
+  const db = new Sqlite(file, { readonly: true, fileMustExist: true });
+  try {
+    expect(db.prepare("SELECT last_visit_at FROM library_state WHERE id=1").pluck().get()).toBe(visit);
+    expect(db.pragma("foreign_key_check")).toHaveLength(foreignKeyIssues);
+  } finally { db.close(); }
+}
+
+it.each(["unchanged", "before preview", "after preview"])("rechecks only a status-time change during a fast handoff (%s)", async phase => {
+  const { file, reader } = await fastPreviewWithVisit();
+  try {
+    if (phase === "before preview") changeStatusTimeOnly(file);
+    await reader.openPreview();
+    if (phase === "after preview") changeStatusTimeOnly(file);
+    expect(await reader.query("getLibraryCounts")).toMatchObject({ unread: 0 });
+    const before = Date.now();
+    const checked = await reader.enableWrites();
+    if (phase === "unchanged") expect(checked).toBeUndefined();
+    else {
+      expect(checked).toBeGreaterThanOrEqual(before);
+      expect(checked).toBeLessThanOrEqual(Date.now());
+    }
+    expect(await reader.database("beginLibrarySession", 102)).toBe(101);
+  } finally { await reader.close(); }
+  expectStoredVisit(file, 102);
+});
+
+it("refuses writes when a fresh handoff scan uncovers a foreign key violation", async () => {
+  const { file, reader } = await fastPreviewWithVisit(true);
+  try {
+    await reader.openPreview();
+    changeStatusTimeOnly(file);
+    await expect(reader.enableWrites()).rejects.toMatchObject({ kind: "foreignKey" });
+    await expect(reader.database("beginLibrarySession", 102)).rejects.toThrow("本地存储");
+  } finally { await reader.close(); }
+  expect(reader.closedSnapshot).toBeUndefined();
+  expectStoredVisit(file, 101, 1);
+});
+
+it.each(["mtime", "replacement", "external WAL commit"])("does not admit %s as harmless status-time drift", async fault => {
+  const { file, reader } = await fastPreviewWithVisit();
+  let external: Sqlite.Database | undefined;
+  try {
+    await reader.openPreview();
+    if (fault === "replacement") {
+      renameSync(file, file + ".kept");
+      copyFileSync(file + ".kept", file);
+    } else if (fault === "mtime") {
+      utimesSync(file, new Date(), new Date(Date.now() - 60_000));
+    } else {
+      external = new Sqlite(file);
+      external.exec("UPDATE library_state SET last_visit_at=99 WHERE id=1");
+      expect(statSync(file + "-wal").size).toBeGreaterThan(0);
+      changeStatusTimeOnly(file);
+    }
+    await expect(reader.enableWrites()).rejects.toMatchObject({ kind: "changed" });
+    await expect(reader.database("beginLibrarySession", 102)).rejects.toThrow("本地存储");
+  } finally { external?.close(); await reader.close(); }
+  expect(reader.closedSnapshot).toBeUndefined();
+  expectStoredVisit(file, fault === "external WAL commit" ? 99 : 101);
+  if (fault === "replacement") expectStoredVisit(file + ".kept", 101);
 });
 
 it("freezes the storage worker after a maintenance failure and refuses the same database on restart", async () => {

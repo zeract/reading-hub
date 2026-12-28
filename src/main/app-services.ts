@@ -20,13 +20,15 @@ import { SourceService } from "./source-service";
 import { SyncManager } from "./sync-manager";
 import { ZhihuConnector } from "./zhihu";
 import { ZhihuFollowConnector } from "./zhihu-follow";
-import { checkLibrarySnapshot } from "./library-checkpoint";
+import { checkPreviewSnapshot } from "./library-checkpoint";
+import { startupStep } from "./storage-failure";
 import { StorageWorkerClient, type PreviewStartup } from "./storage-worker-client";
 
 /** Main-process dependencies assembled once at application startup. */
 export interface ApplicationServices {
   /** Local queries can run while this settles. No other IPC is admitted. */
   ready?: Promise<void>;
+  lastFullCheckAt?: number;
   startupReader?: Pick<StorageWorkerClient, "query" | "checkIntegrity" | "closedSnapshot">;
   database: ReadingDatabase;
   http: PublicHttpClient;
@@ -51,22 +53,26 @@ export interface ApplicationServices {
  */
 export async function createApplicationServices(databasePath: string, preview?: PreviewStartup): Promise<ApplicationServices> {
   await configureChromiumNetwork();
-  if (preview) checkLibrarySnapshot(preview.snapshot);
+  if (preview) checkPreviewSnapshot(preview.snapshot);
   const database = new ReadingDatabase(databasePath, preview ? "readonly" : "initialize");
   let services: ApplicationServices | undefined;
   try {
-    if (preview) checkLibrarySnapshot(preview.snapshot);
+    if (preview) checkPreviewSnapshot(preview.snapshot);
     const storage = databasePath === ":memory:" ? undefined : new StorageWorkerClient(databasePath, undefined, preview?.snapshot);
     services = assembleApplicationServices(database, storage);
     if (preview) {
       const assembled = services;
       // Warm the local document reader while the window loads. Neither the
       // window nor a cached read should wait behind the integrity scan.
-      const ready = Promise.all([preview.verified, storage!.openPreview()]).then(async () => {
-        await storage!.enableWrites();
+      const ready = Promise.all([
+        startupStep("检查文件与数据", () => preview.verified),
+        startupStep("打开只读连接", () => storage!.openPreview())
+      ]).then(async ([checked]) => {
+        const rechecked = await startupStep("复核并开启写入", () => storage!.enableWrites());
+        assembled.lastFullCheckAt = rechecked ?? checked;
         // A quit during validation only drains already accepted reading marks.
         // It must not start maintenance, sync or background downloads.
-        if (!assembled.stopping()) await initializeServices(assembled);
+        if (!assembled.stopping()) await startupStep("执行启动维护", () => initializeServices(assembled));
       });
       services.startupReader = storage;
       services.ready = ready;

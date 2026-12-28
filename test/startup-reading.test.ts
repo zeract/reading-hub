@@ -126,6 +126,7 @@ it("blocks writes, startup work and network after a failed real foreign key chec
     invoke(ch.entry.readContent, "missing", "online"), invoke(ch.source.refresh, entry.sourceId)]);
   release();
   expect((await outcomes).map(result => result.status)).toEqual(Array(4).fill("rejected"));
+  await expect(services.ready).rejects.toThrow(/检查文件与数据.*外键一致性检查失败/);
   expect(start).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
   expect(state()).toEqual(initial);
@@ -134,6 +135,17 @@ it("blocks writes, startup work and network after a failed real foreign key chec
     expect((await worker.prepare({ canonicalDirectory: join(file, ".."), legacyDirectories: [] })).kind).toBe("blocked");
   } finally { await worker.close(); }
   expect(state()).toEqual(initial);
+});
+
+it("reports a fixed startup stage and category without the SQLite message or parameters", async () => {
+  const { services, release } = await fixture();
+  const error = Object.assign(new Error("private path and bound values"), { code: "SQLITE_BUSY_SNAPSHOT" });
+  vi.spyOn(services.rewrites, "start").mockRejectedValueOnce(error);
+  const articles = vi.spyOn(services.articles, "start");
+  release();
+  await expect(services.ready).rejects.toThrow(/执行启动维护.*资料库正在被占用/);
+  await expect(services.ready).rejects.not.toThrow(/private|bound|SQLITE/);
+  expect(articles).not.toHaveBeenCalled();
 });
 
 it("cancels queued foreground work on selection changes without resuming it at handoff", async () => {

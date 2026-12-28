@@ -4,6 +4,7 @@ import { open, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { FULL_CHECK_INTERVAL_MS } from "./library-maintenance";
 import { CURRENT_SCHEMA_VERSION } from "./persistence/schema";
+import { StorageFailure } from "./storage-failure";
 
 export type LibrarySnapshot = {
   databasePath: string;
@@ -11,6 +12,7 @@ export type LibrarySnapshot = {
   lastFullCheckAt?: number;
   requiresResolution?: boolean;
 };
+const fileSuffixes = ["", "-wal", "-journal"];
 
 function fileStamp(path: string): string {
   const file = statSync(path, { bigint: true, throwIfNoEntry: false });
@@ -22,7 +24,7 @@ function fileStamp(path: string): string {
 
 export function snapshotLibrary(paths: string[]): LibrarySnapshot {
   const files = paths.flatMap(path => {
-    const group = [path, path + "-wal", path + "-journal"].map(path => ({ path, stamp: fileStamp(path) }));
+    const group = fileSuffixes.map(suffix => ({ path: path + suffix, stamp: fileStamp(path + suffix) }));
     if (!group[0].stamp && (group[1].stamp || group[2].stamp)) {
       throw new Error("资料库主文件缺失，已保留现有日志。");
     }
@@ -31,16 +33,41 @@ export function snapshotLibrary(paths: string[]): LibrarySnapshot {
   return { databasePath: paths[0], files };
 }
 
-export function checkLibrarySnapshot(snapshot: LibrarySnapshot): void {
-  if (snapshot.files.some(file => fileStamp(file.path) !== file.stamp)) {
-    throw new Error("校验期间资料库已变化。");
+export function legacyLibraryFiles(snapshot: LibrarySnapshot) {
+  return snapshot.files.filter((_, index) => index > 0 && index % fileSuffixes.length === 0);
+}
+
+// Keep the serialized stamp and clean-token format stable. Only the last
+// component (ctime) can differ when asking for another full scan.
+function withoutStatusTime(stamp: string): string {
+  return stamp.slice(0, stamp.lastIndexOf("/"));
+}
+
+/** Only an otherwise identical main file may stay readable while the fast
+ * admission is revoked. The candidate carries no permission to write. */
+export function checkPreviewSnapshot(snapshot: LibrarySnapshot): LibrarySnapshot | undefined {
+  let candidate: LibrarySnapshot | undefined;
+  for (const [index, file] of snapshot.files.entries()) {
+    const stamp = fileStamp(file.path);
+    if (stamp === file.stamp) continue;
+    // Continue checking all sidecars and historical candidates on a match.
+    if (index !== 0 || !snapshot.lastFullCheckAt || !stamp || !file.stamp ||
+        withoutStatusTime(stamp) !== withoutStatusTime(file.stamp)) {
+      throw new StorageFailure("changed");
+    }
+    candidate = { databasePath: snapshot.databasePath, files: [{ ...file, stamp }, ...snapshot.files.slice(1)] };
   }
+  return candidate;
+}
+
+export function checkLibrarySnapshot(snapshot: LibrarySnapshot): void {
+  if (checkPreviewSnapshot(snapshot)) throw new StorageFailure("changed");
 }
 
 export function checkLibraryIdentity(snapshot: LibrarySnapshot): void {
   const identity = (stamp: string) => stamp.split("/", 2).join("/");
   if (!snapshot.files[0].stamp || identity(fileStamp(snapshot.databasePath)) !== identity(snapshot.files[0].stamp)) {
-    throw new Error("资料库文件已替换。");
+    throw new StorageFailure("changed");
   }
 }
 
