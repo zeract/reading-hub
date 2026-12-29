@@ -149,6 +149,14 @@ export class ArticleLibrary {
     return this.storage.call("excerptRecoveryVersion", readIdentity(entry), true);
   }
 
+  // An original can fill a missing card date even outside an IPC request.
+  // Only the committed library revision determines whether listeners fire.
+  private publishOriginalDate(entry: Entry, article: ReaderArticle): void {
+    if (entry.publishedAt === undefined && article.publishedAt !== undefined && !isFeedDocument(article.contentMode)) {
+      this.db.publishChanges();
+    }
+  }
+
   saveInlineOriginal(entry: Entry, version: string, page: RenderedPage, signal: AbortSignal): Promise<ReaderArticle> {
     return this.work(signal, async active => {
       const { id, sourceId, createdAt, url } = entry;
@@ -157,6 +165,7 @@ export class ArticleLibrary {
       if (!await this.storage.call("saveRecoveredOriginal", { id, sourceId, createdAt, url }, version, article, true)) {
         throw new Error("本地文章已变化，请重新打开文章。");
       }
+      this.publishOriginalDate(entry, article);
       this.wake();
       return this.reader.restoreSavedArticle(entry, article, active);
     });
@@ -231,6 +240,7 @@ export class ArticleLibrary {
       }
       throwIfAborted(active);
       if (!await this.storage.call("saveRecoveredOriginal", identity, version, article, includeSummary)) return;
+      this.publishOriginalDate(entry, article);
       this.wake();
       return this.reader.restoreSavedArticle(entry, article, active);
     });
@@ -373,6 +383,7 @@ export class ArticleLibrary {
         }
         return { ...winner, failure };
       }
+      if (!variant) this.publishOriginalDate(entry, article);
       if (this.started && !signal.aborted) this.schedule(this.media);
       return { article, failure };
     });

@@ -1,12 +1,18 @@
 import { isRecruitmentContext, isRecruitmentUrl } from "./content-eligibility";
 import { load } from "cheerio";
+import { adjacentPublicationDate, cardPublicationDate, isMetadataField, nodeDateValue, repeatedLinkDates, standaloneDate } from "./publication-metadata";
 import { htmlDocumentBaseUrl, publicDocumentUrl } from "./html-document-url";
 import { isManualExtractionRule } from "./extraction-rule";
 import { compactText, parsePublishedAt } from "../shared/text";
 import { canonicalizeContentUrl, isTaxonomyUrl } from "../shared/url";
 import type { CalibrationCandidate, ExtractionRule, RawEntry } from "../shared/types";
 
-type ExtractionUrls = { pageUrl: string; baseUrl: string };
+type ExtractionContext = ReturnType<typeof extractionContext>;
+
+function extractionContext($: ReturnType<typeof load>, pageUrl: string) {
+  let dates: ReturnType<typeof repeatedLinkDates> | undefined;
+  return { pageUrl, baseUrl: htmlDocumentBaseUrl($, pageUrl), get datedRows() { return dates ??= repeatedLinkDates($); } };
+}
 
 export interface ExtractionResult {
   title: string;
@@ -18,7 +24,7 @@ export interface ExtractionResult {
 
 export function extractGenericPage(html: string, pageUrl: string, existingRule?: ExtractionRule): ExtractionResult {
   const $ = load(html);
-  const urls = { pageUrl, baseUrl: htmlDocumentBaseUrl($, pageUrl) };
+  const urls = extractionContext($, pageUrl);
   const pageTitle = compactText($("meta[property='og:title']").attr("content") || $("title").text(), 180) || new URL(pageUrl).hostname;
   const manual = isManualExtractionRule(existingRule);
   const jsonLdEntries = manual ? [] : extractJsonLd($, urls.baseUrl);
@@ -61,7 +67,7 @@ export const AUTOMATIC_RULE_REVISION = 8;
  * capability. Generic sources then make one unconditional request so entries
  * collected by an older parser can gain their real publication dates.
  */
-export const PUBLICATION_DATE_REVISION = 2;
+export const PUBLICATION_DATE_REVISION = 3;
 
 function withAutomaticRuleRevision(rule: ExtractionRule): ExtractionRule {
   return { ...rule, selection: isManualExtractionRule(rule) ? "manual" : "automatic", autoRepairRevision: AUTOMATIC_RULE_REVISION };
@@ -74,7 +80,7 @@ export function withPublicationDateRevision(rule?: ExtractionRule): ExtractionRu
 
 function shouldReplaceAutomaticRule(
   $: ReturnType<typeof load>,
-  urls: ExtractionUrls,
+  urls: ExtractionContext,
   rule: ExtractionRule,
   current: RawEntry[],
   detected: DetectedItems
@@ -171,7 +177,7 @@ function extractionResultFromDetected(title: string, detected: DetectedItems): E
 /** Produces human-readable candidates so people can repair a source without knowing CSS. */
 export function extractCalibrationCandidates(html: string, pageUrl: string): CalibrationCandidate[] {
   const $ = load(html);
-  const urls = { pageUrl, baseUrl: htmlDocumentBaseUrl($, pageUrl) };
+  const urls = extractionContext($, pageUrl);
   // A new or deliberately sparse blog can legitimately have one published
   // card. It remains a user-confirmed calibration candidate by default; only
   // a named Blog Posts section has enough additional structure to auto-enable
@@ -189,7 +195,7 @@ export function extractCalibrationCandidates(html: string, pageUrl: string): Cal
     }));
 }
 
-function detectRepeatedItems($: ReturnType<typeof load>, urls: ExtractionUrls): DetectedItems {
+function detectRepeatedItems($: ReturnType<typeof load>, urls: ExtractionContext): DetectedItems {
   const semantic = collectSemanticBlogCandidates($, urls)[0];
   if (semantic) {
     return {
@@ -234,7 +240,7 @@ function orderedCandidates(candidates: CandidateGroup[]): CandidateGroup[] {
  * while a dedicated "Blog Posts" / `#blogs` section can safely win over a
  * publication bibliography elsewhere on the same page.
  */
-function collectSemanticBlogCandidates($: ReturnType<typeof load>, urls: ExtractionUrls): CandidateGroup[] {
+function collectSemanticBlogCandidates($: ReturnType<typeof load>, urls: ExtractionContext): CandidateGroup[] {
   const groups = new Map<string, { label: string; rule: ExtractionRule; nodes: any[] }>();
   $("h1,h2,h3,h4,h5,h6").each((_index, heading) => {
     if (!isExplicitBlogSection($, heading)) return;
@@ -315,7 +321,7 @@ function sectionSiblings($: ReturnType<typeof load>, heading: any): any[] {
   return siblings;
 }
 
-function isPublicationContentLink($: ReturnType<typeof load>, link: any, urls: ExtractionUrls): boolean {
+function isPublicationContentLink($: ReturnType<typeof load>, link: any, urls: ExtractionContext): boolean {
   if (isTaxonomyOrNavigation($, link) || isRecruitmentContext($, link)) return false;
   const url = publicDocumentUrl($(link).attr("href"), urls.baseUrl);
   const title = compactText($(link).text(), 240);
@@ -403,7 +409,7 @@ function semanticCardScore($: ReturnType<typeof load>, element: any): number {
   return scoreItem($, element) + (title ? 0.35 : 0) + (hasDate ? 0.15 : 0) + (hasSummary ? 0.2 : 0);
 }
 
-function collectCandidateGroups($: ReturnType<typeof load>, urls: ExtractionUrls, minimumEntries = 2): CandidateGroup[] {
+function collectCandidateGroups($: ReturnType<typeof load>, urls: ExtractionContext, minimumEntries = 2): CandidateGroup[] {
   const rawGroups = new Map<string, { label: string; nodes: any[] }>();
   const add = (selector: string, label: string, element: any) => {
     const group = rawGroups.get(selector) ?? { label, nodes: [] };
@@ -415,6 +421,9 @@ function collectCandidateGroups($: ReturnType<typeof load>, urls: ExtractionUrls
     $(selector).each((_, element) => {
       if (isTaxonomyOrNavigation($, element)) return;
       if (selector === "[class]") {
+        // Metadata may have a post/entry class and link to an author or
+        // upstream publication. It cannot be a standalone article card.
+        if (element.type !== "tag" || isMetadataField(element)) return;
         const className = ($(element).attr("class") || "").toLowerCase();
         if (!/(post|entry|article|story|card|item|feed|list|research)/.test(className)) return;
       }
@@ -437,11 +446,10 @@ function collectCandidateGroups($: ReturnType<typeof load>, urls: ExtractionUrls
     const href = $(element).attr("href");
     const absolute = publicDocumentUrl(href, urls.baseUrl);
     const text = compactText($(element).text(), 240);
-    // Keep the conservative title length guard for page-wide link discovery:
-    // a short genuine title is still handled by a surrounding card candidate
-    // (including the title/CTA structural path above), while short nav labels
-    // cannot become a new automatic anchor-only subscription rule.
-    if (!absolute || isTaxonomyUrl(absolute) || !text || text.length < 18) return;
+    // Short links need repeated, independently dated article rows. Keep the
+    // conservative length guard for unrelated links and navigation.
+    if (!absolute || isTaxonomyUrl(absolute) || !text || (text.length < 18 &&
+        (!urls.datedRows.dates.has(element) || isCallToActionAnchor($(element), text)))) return;
     try {
       const url = new URL(absolute);
       const page = new URL(urls.pageUrl);
@@ -480,7 +488,7 @@ function collectCandidateGroups($: ReturnType<typeof load>, urls: ExtractionUrls
     );
     if (entries.length < minimumEntries) continue;
     const sampled = group.nodes.slice(0, 12);
-    const score = sampled.reduce((sum, node) => sum + scoreItem($, node), 0) / sampled.length + Math.min(entries.length, 10) * 0.08;
+    const score = sampled.reduce((sum, node) => sum + scoreItem($, node, urls.datedRows.dates.has(node)), 0) / sampled.length + Math.min(entries.length, 10) * 0.08;
     // A title-only link list is commonly a tag cloud or navigation. Require
     // article evidence (heading, summary, date, image, or sufficiently rich text)
     // before making it eligible for automatic extraction.
@@ -570,11 +578,11 @@ type RepeatedCallToActionTarget = { key: string; anchors: RepeatedCallToActionAn
  * explicit action control and a non-action title link. That distinction keeps
  * simple whole-card anchor sources on the fast automatic path.
  */
-function hasRepeatedCallToActionTarget($: ReturnType<typeof load>, urls: ExtractionUrls, nodes: any[]): boolean {
+function hasRepeatedCallToActionTarget($: ReturnType<typeof load>, urls: ExtractionContext, nodes: any[]): boolean {
   return repeatedCallToActionTargets($, urls, nodes).length > 0;
 }
 
-function repeatedCallToActionTargets($: ReturnType<typeof load>, urls: ExtractionUrls, nodes: any[]): RepeatedCallToActionTarget[] {
+function repeatedCallToActionTargets($: ReturnType<typeof load>, urls: ExtractionContext, nodes: any[]): RepeatedCallToActionTarget[] {
   if (nodes.length < 2 || !nodes.every((node) => $(node).is("a[href]"))) return [];
   const targets = new Map<string, RepeatedCallToActionAnchor[]>();
   for (const node of nodes) {
@@ -601,7 +609,7 @@ function repeatedCallToActionTargets($: ReturnType<typeof load>, urls: Extractio
  * structural evidence, not a provider-specific selector or a recursive
  * archive traversal.
  */
-function repeatedAnchorCardGroups($: ReturnType<typeof load>, urls: ExtractionUrls): Array<[string, any[]]> {
+function repeatedAnchorCardGroups($: ReturnType<typeof load>, urls: ExtractionContext): Array<[string, any[]]> {
   const groups = new Map<string, any[]>();
   for (const target of repeatedCallToActionTargets($, urls, $("a[href]").toArray())) {
     const actions = target.anchors.filter((anchor) => anchor.action);
@@ -625,7 +633,7 @@ function repeatedAnchorCardGroups($: ReturnType<typeof load>, urls: ExtractionUr
 
 function nearestRepeatedAnchorCardRoot(
   $: ReturnType<typeof load>,
-  urls: ExtractionUrls,
+  urls: ExtractionContext,
   target: string,
   titleLink: any,
   action: any
@@ -645,7 +653,7 @@ function nearestRepeatedAnchorCardRoot(
   return undefined;
 }
 
-function cardContainsOnlyTarget($: ReturnType<typeof load>, urls: ExtractionUrls, root: any, expected: string): boolean {
+function cardContainsOnlyTarget($: ReturnType<typeof load>, urls: ExtractionContext, root: any, expected: string): boolean {
   const pageOrigin = new URL(urls.pageUrl).origin;
   const targets = new Set<string>();
   $(root).find("a[href]").each((_index, anchor) => {
@@ -702,7 +710,7 @@ function cssEscape(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
 }
 
-function scoreItem($: ReturnType<typeof load>, element: any): number {
+function scoreItem($: ReturnType<typeof load>, element: any, datedLink = false): number {
   const root = $(element);
   const heading = root.is("h1,h2,h3,h4,h5,h6") ? root : root.find("h1,h2,h3,h4,h5,h6").filter((_, node) => Boolean(compactText($(node).text(), 240)?.length)).first();
   const headingLink = heading.find("a[href]").filter((_, node) => Boolean(compactText($(node).text(), 240)?.length)).first();
@@ -710,12 +718,12 @@ function scoreItem($: ReturnType<typeof load>, element: any): number {
   const link = root.is("a[href]") ? root : headingLink.length ? headingLink : fallbackLink;
   const title = compactText(heading.text() || link.text(), 240);
   const text = compactText(root.text(), 800) || "";
-  const hasDate = Boolean(root.find("time,[datetime]").length || /(20\d{2}|\d{1,2}[月./-]\d{1,2})/.test(text));
+  const hasDate = datedLink || Boolean(root.find("time,[datetime]").length || /(20\d{2}|\d{1,2}[月./-]\d{1,2})/.test(text));
   const hasSummary = Boolean(root.find("p,[class*='summary'],[class*='excerpt'],[class*='description']").filter((_, node) => (compactText($(node).text(), 500)?.length ?? 0) >= 40).length);
   return (title ? 0.9 : 0) + (link.attr("href") ? 0.6 : 0) + (heading.length ? 0.35 : 0) + (hasDate ? 0.4 : 0) + (root.find("img").length ? 0.2 : 0) + (hasSummary ? 0.35 : 0) + (text.length > 100 ? 0.25 : 0);
 }
 
-function extractUsingRule($: ReturnType<typeof load>, urls: ExtractionUrls, rule: ExtractionRule): RawEntry[] {
+function extractUsingRule($: ReturnType<typeof load>, urls: ExtractionContext, rule: ExtractionRule): RawEntry[] {
   return uniqueEntries(
     $(rule.itemRootSelector!)
       .toArray()
@@ -725,9 +733,12 @@ function extractUsingRule($: ReturnType<typeof load>, urls: ExtractionUrls, rule
   );
 }
 
-function entryFromElement($: ReturnType<typeof load>, element: any, urls: ExtractionUrls, rule: ExtractionRule): RawEntry | undefined {
+function entryFromElement($: ReturnType<typeof load>, element: any, urls: ExtractionContext, rule: ExtractionRule): RawEntry | undefined {
   const root = $(element);
   if (isTaxonomyOrNavigation($, element) || isRecruitmentContext($, element)) return undefined;
+  // The path selector may also match a citation in a dated row. Replay
+  // must honor the same boundary as automatic discovery.
+  if (root.is("a[href]") && !isManualExtractionRule(rule) && urls.datedRows.references.has(element)) return;
   const titleNode = rule.titleSelector
     ? findSelfOrDescendant(root, rule.titleSelector)
     : preferredTitleNode($, root);
@@ -737,7 +748,9 @@ function entryFromElement($: ReturnType<typeof load>, element: any, urls: Extrac
   const title = extractedTitleText(titleNode) || extractedTitleText(linkNode);
   const url = publicDocumentUrl(linkNode.attr("href"), urls.baseUrl);
   if (!title || !url || url === urls.pageUrl || isTaxonomyUrl(url) || isRecruitmentUrl(url)) return undefined;
-  const timeNode = rule.timeSelector ? root.find(rule.timeSelector).first() : root.find("time,[datetime]").first();
+  const publishedAt = rule.timeSelector
+    ? parsePublishedAt(nodeDateValue($, findSelfOrDescendant(root, rule.timeSelector)))
+    : (root.is("a[href]") ? urls.datedRows.dates.get(element) : undefined) ?? cardPublicationDate($, element);
   const authorNode = rule.authorSelector ? root.find(rule.authorSelector).first() : root.find("[rel='author'],.author,[class*='author']").first();
   const imageNode = rule.imageSelector ? root.find(rule.imageSelector).first() : root.find("img").first();
   const summaryNode = rule.summarySelector ? root.find(rule.summarySelector).first() : preferredSummaryNode($, root, title);
@@ -745,11 +758,7 @@ function entryFromElement($: ReturnType<typeof load>, element: any, urls: Extrac
     url,
     title,
     author: compactText(authorNode.text(), 120),
-    // Cheerio's `.text()` concatenates adjacent card containers without a
-    // separator (for example `sandboxJul 15, 2026`). `nodeDateValue` joins
-    // direct children deliberately, preserving the date without weakening the
-    // global text-date parser for ordinary prose.
-    publishedAt: parsePublishedAt(timeNode.attr("datetime") || timeNode.text() || nodeDateValue($, root)),
+    publishedAt,
     summary: compactText(summaryNode.text(), 500),
     imageUrl: publicDocumentUrl(imageNode.attr("src") || imageNode.attr("data-src"), urls.baseUrl)
   };
@@ -800,7 +809,7 @@ export function extractPagePublishedAt($: ReturnType<typeof load>): number | und
       if (date !== undefined) return date;
     }
   }
-  return undefined;
+  return adjacentPublicationDate($);
 }
 
 /**
@@ -835,14 +844,6 @@ function extractJsonLdArticleDate($: ReturnType<typeof load>): number | undefine
   return undefined;
 }
 
-function nodeDateValue($: ReturnType<typeof load>, node: any): string | undefined {
-  const childText = node.contents().toArray()
-    .map((child: any) => compactText($(child).text(), 240))
-    .filter((value: string | undefined): value is string => Boolean(value))
-    .join(" ");
-  return node.attr("content") || node.attr("datetime") || node.attr("dateTime") || node.attr("data-published-at") || node.attr("data-published") || compactText(childText || node.text(), 240);
-}
-
 function findSelfOrDescendant(root: any, selector: string) {
   return root.is(selector) ? root : root.find(selector).first();
 }
@@ -855,7 +856,7 @@ function extractedTitleText(node: any): string | undefined {
     const text = element.children?.filter((child: any) => child.type === "text").map((child: any) => child.data).join("").trim() || "";
     // A standalone date label is metadata. Do not strip dates embedded in an
     // authored title such as “2026年9月9日发布了什么”.
-    return /^(?:20\d{2}年\d{1,2}月\d{1,2}日|20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|[A-Za-z]{3,9}\s+\d{1,2},?\s+20\d{2})$/.test(text);
+    return standaloneDate(text);
   }).remove();
   return compactText(title.text(), 240);
 }
@@ -916,7 +917,7 @@ function isCommentThreadContext($: ReturnType<typeof load>, root: any): boolean 
   });
 }
 
-function openGraphFallback($: ReturnType<typeof load>, urls: ExtractionUrls, title: string): RawEntry | undefined {
+function openGraphFallback($: ReturnType<typeof load>, urls: ExtractionContext, title: string): RawEntry | undefined {
   const body = $("body").clone();
   body.find("script, style, noscript, template").remove();
   // A client-rendered shell has site metadata but no authored content yet.

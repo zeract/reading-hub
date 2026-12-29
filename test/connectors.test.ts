@@ -254,7 +254,7 @@ describe("GenericConnector", () => {
     expect(outcome.entries).toEqual([expect.objectContaining({
       title: "Newest issue",
       url: "https://news.example/issues/latest",
-      publishedAt: Date.UTC(2026, 7, 18)
+      publishedAt: Date.UTC(2026, 7, 18, 5, 44, 39)
     })]);
     expect(outcome.extractionRule).toMatchObject({
       feedUrl: "https://news.example/rss.xml",
@@ -336,14 +336,15 @@ describe("RssConnector", () => {
     const source: Source = {
       id: "source", url: "https://example.com/feed.xml", title: "Example", kind: "rss", status: "active",
       pollingEnabled: true, consecutiveEmpty: 0, failureCount: 0, createdAt: 1, updatedAt: 1,
-      etag: "unchanged", lastModified: "Sun, 04 Feb 2024 23:23:27 GMT", metadataRevision: 0
+      etag: "unchanged", validatorUrl: "https://example.com/feed.xml",
+      lastModified: "Sun, 04 Feb 2024 23:23:27 GMT", metadataRevision: 8
     };
     const connector = new RssConnector(http as any);
 
     const outcome = await connector.fetchWithMetadata(source);
 
     expect(receivedOptions).toBeUndefined();
-    expect(outcome.entries).toEqual([expect.objectContaining({ publishedAt: Date.UTC(2024, 1, 4) })]);
+    expect(outcome.entries).toEqual([expect.objectContaining({ publishedAt: Date.UTC(2024, 1, 4, 23, 23, 27) })]);
     expect(outcome.metadataRevision).toBe(RSS_METADATA_REVISION);
   });
 });

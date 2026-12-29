@@ -54,8 +54,46 @@ describe("feed parser", () => {
       title: "第一条",
       url: "https://example.com/first",
       summary: "第一条摘要",
-      publishedAt: Date.UTC(2026, 7, 14)
+      publishedAt: Date.UTC(2026, 7, 14, 8)
     })]);
+  });
+
+  it("keeps distinct RSS instants and validates the source date before normalization", async () => {
+    const xml = `<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
+      <item><title>A</title><link>/a</link><pubDate>Sun, 04 Feb 2024 00:30:04 +0800</pubDate></item>
+      <item><title>B</title><link>/b</link><dc:date>2024-02-03T16:30:05.123Z</dc:date></item>
+      <item><title>C</title><link>/c</link><pubDate>30 Feb 2024 12:00 GMT</pubDate></item>
+      <item><title>D</title><link>/d</link><pubDate>2024-02-04T01:23:00</pubDate></item>
+    </channel></rss>`;
+    const { entries } = await parseFeedForSync(xml, "https://example.com/feed");
+    expect(entries.map(entry => entry.publishedAt)).toEqual([
+      Date.UTC(2024, 1, 3, 16, 30, 4), Date.UTC(2024, 1, 3, 16, 30, 5, 123), undefined, Date.UTC(2024, 1, 4)
+    ]);
+  });
+
+  it("reads Atom publication times before updates and isolates malformed entry clocks", async () => {
+    const xml = `<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><title>A</title><link href="/a"/><published>2024-03-01T01:23:00.7+08:00</published><updated>2025-02-02T02:20:00Z</updated></entry>
+      <entry><title>B</title><link href="/b"/><published>2024-03-01T25:00:00Z</published></entry>
+      <entry><title>C</title><link href="/c"/><updated>2024-02-29T17:23:01Z</updated></entry>
+      <entry><title>D</title><link href="/d"/><published>2024-02-30T01:00:00Z</published></entry>
+    </feed>`;
+    const { entries } = await parseFeed(xml, "https://example.com/atom");
+    expect(entries.map(entry => entry.publishedAt)).toEqual([
+      Date.UTC(2024, 1, 29, 17, 23, 0, 700), undefined, Date.UTC(2024, 1, 29, 17, 23, 1), undefined
+    ]);
+  });
+
+  it("preserves JSON Feed publication and modification precision", async () => {
+    const json = JSON.stringify({ version: "https://jsonfeed.org/version/1", items: [
+      { title: "A", url: "/a", date_published: "2024-01-01T00:00:01+08:00", date_modified: "2024-01-02T00:00:00Z" },
+      { title: "B", url: "/b", date_modified: "2023-12-31T16:00:01.123Z" },
+      { title: "C", url: "/c", date_published: "2024-01-01T23:61Z" }
+    ] });
+    const { entries } = await parseFeedForReading(json, "https://example.com/feed.json");
+    expect(entries.map(entry => entry.publishedAt)).toEqual([
+      Date.UTC(2023, 11, 31, 16, 0, 1), Date.UTC(2023, 11, 31, 16, 0, 1, 123), undefined
+    ]);
   });
 
   it("accepts JSON Feed", async () => {

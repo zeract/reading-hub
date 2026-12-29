@@ -3,7 +3,9 @@ import { ArticlePersistenceContentError } from "../library-write-contract";
 import type Database from "better-sqlite3";
 import { load } from "cheerio";
 import { articleDocumentHtml, articleDocumentImageUrls, validArticleDocument } from "../../shared/article-document";
+import { sanitizePublishedAt } from "../../shared/publication-date";
 import { assertPublicUrl } from "../../shared/url";
+import { contentHash } from "../content-hash";
 import { feedDocumentMode } from "../feed-document";
 import { isFeedDocument, isReaderSummaryContent, type Entry, type ReaderArticle, type ReaderOriginalAction } from "../../shared/types";
 import { acquisitionRetryAt, isAcquisitionDenied, TRANSIENT_ACQUISITION_FAILURES } from "../article-acquisition-policy";
@@ -68,9 +70,31 @@ export class ArticleStore {
         WHERE excluded.quality >= article_documents.quality`).run(entryId, variant, snapshot, quality, Date.now(), entryId);
       if (!result.changes) return false;
       this.reconcileMedia(entryId);
-      if (!variant && quality >= 2) this.finishAcquisition(entryId);
+      if (!variant && quality === 2) {
+        this.fillMissingPublicationDate(entryId, article);
+        this.finishAcquisition(entryId);
+      }
       return true;
     })();
+  }
+
+  /** The original and card must still refer to the same page at commit time. */
+  private fillMissingPublicationDate(entryId: string, article: Pick<ReaderArticle, "entryId" | "contentMode" | "url" | "publishedAt">): void {
+    const { publishedAt } = article;
+    if (article.entryId !== entryId || (article.contentMode !== undefined && article.contentMode !== "article")
+      || publishedAt === undefined || !Number.isSafeInteger(publishedAt) || publishedAt <= 0) return;
+    const card = this.db.prepare(`SELECT title, summary, created_at, content_hash FROM entries
+      WHERE id=? AND original_url=? AND published_at IS NULL`).get(entryId, article.url) as {
+      title: string; summary: string | null; created_at: number; content_hash: string;
+    } | undefined;
+    if (!card || sanitizePublishedAt(publishedAt, Math.min(card.created_at, Date.now())) === undefined) return;
+
+    // Recompute only a recognised metadata hash. Provider identities and
+    // legacy hashes have their own contracts.
+    const metadata = { title: card.title, summary: card.summary ?? undefined };
+    const hash = card.content_hash === contentHash(metadata) ? contentHash({ ...metadata, publishedAt }) : card.content_hash;
+    this.db.prepare("UPDATE entries SET published_at=?, content_hash=? WHERE id=? AND published_at IS NULL")
+      .run(publishedAt, hash, entryId);
   }
 
   /** A metadata-only snapshot. No schema change or reservation survives a cancelled read. */

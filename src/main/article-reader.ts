@@ -142,7 +142,12 @@ export class ArticleReader {
   }
 
   restoreSavedArticle(entry: Entry, article: ReaderArticle, signal?: AbortSignal): ReaderArticle {
-    return this.rememberLanguageVariants(entry.id, article, [], signal);
+    // A later sync may have dated the card after the original was saved.
+    // Do not rewrite the local document or borrow a language variant's date.
+    const dated = article.publishedAt === undefined && entry.publishedAt !== undefined &&
+      article.entryId === entry.id && article.url === entry.url
+      ? { ...article, publishedAt: entry.publishedAt } : article;
+    return this.rememberLanguageVariants(entry.id, dated, [], signal);
   }
 
   async presentSavedArticle(entry: Entry, article: ReaderArticle, signal?: AbortSignal): Promise<ReaderArticle> {
