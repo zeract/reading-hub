@@ -5,6 +5,11 @@ import { describe, expect, it } from "vitest";
 const styles = readFileSync(resolve(process.cwd(), "src/renderer/styles.css"), "utf8");
 
 describe("reader display-equation layout", () => {
+  it("confines horizontal scrolling to inline formulas measured as too wide", () => {
+    expect(styles).toMatch(/\.article-body \[data-reader-inline-scroll\]\s*\{[^}]*display:\s*inline-block;[^}]*max-width:\s*100%;[^}]*overflow-x:\s*auto;/);
+    expect(styles).not.toMatch(/\.article-body \.katex\s*\{[^}]*(?:overflow|display:)/);
+  });
+
   it("owns equation tag layout outside KaTeX's private DOM", () => {
     expect(styles).toMatch(/\.article-body\s+\[data-reader-equation\]\s*>\s*\.reader-equation\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(0,1fr\)\s+auto;[^}]*min-width:\s*0/s);
     expect(styles).toMatch(/\.article-body\s+\.reader-equation__viewport\s*\{[^}]*min-width:\s*0;[^}]*overflow-x:\s*auto/s);

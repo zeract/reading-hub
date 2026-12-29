@@ -1,3 +1,4 @@
+import { articleMathPresentation } from "./article-math";
 import {assertPublicUrl} from "./url";
 import {withoutLegacyCodeLineLinks} from "./reader-code-lines";
 /** Canonical local reading document. No raw HTML, script, or model-owned attributes. */
@@ -42,7 +43,9 @@ export function articleDocumentHtml(doc:ArticleDocument, deferImages=false, sour
   const values=deferImages&&attributes.src?{...attributes,'data-reader-image-url':attributes.src,src:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}:attributes;
   return '<img'+Object.entries(values).map(([k,v])=>` ${k}="${escape(v)}"`).join('')+'>';
  };
+ const presentation=articleMathPresentation(doc.children);
  const render=(n:ArticleNode):string=>{
+  if(presentation.has(n))return escape(presentation.get(n)!);
   if(n.type==='text')return escape(n.text);
   if(n.type==='asset')return render(n.element);
   if(n.type==='card')return `<aside class="reader-link-card">${n.image?image({src:n.image,loading:'lazy','data-reader-zoomable':'true',alt:''}):''}<div><a href="${escape(n.url)}">${n.title.map(render).join('')}</a>${n.metadata.length?`<div class="reader-link-card-meta">${n.metadata.map(render).join('')}</div>`:''}</div></aside>`;

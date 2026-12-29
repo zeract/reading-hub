@@ -5,7 +5,7 @@ import {randomUUID} from "node:crypto";
 import {renderReaderKaTeX} from "./reader-katex";
 import {splitEquationRows} from "./reader-equation-rows";
 import {mergeMathMacros,katexMacros,extractMacroDeclarations,readTeXGroup,type MathMacroScope} from "./reader-math-macros";
-import {normalizeTeXText} from "../shared/tex";
+import {readerTeXInput} from "./reader-tex-layout";
 import {mathCarrierSource} from "../shared/markdown-math";
 import type {ReaderFormulaDiagnostics,ReaderRenderProfile,ReaderArticle} from "../shared/types";
 import {ScientificMathRenderer,type MathJaxDocumentExpression} from "./mathjax-renderer";
@@ -103,7 +103,7 @@ export class FormulaDocument {
  */
 export function chooseFormulaRenderPolicy(formulas: FormulaDocument, hasGlobalMacros = false): FormulaRenderPolicy {
   if (hasGlobalMacros) return "scientific-document";
-  return formulas.records.some((record) => /\\(?:newcommand\*?|renewcommand\*?|providecommand\*?|DeclareMathOperator\*?|(?:g|e|x)?def|require|label|tag|eqref|ref)\b|\\begin\{(?:align\*?|gather\*?|multline\*?)\}/.test(record.tex))
+  return formulas.records.some(({ tex }) => /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator|[gex]?def|require|label|tag|eqref|ref)\b/.test(tex) || isMultiRowDisplayEnvironment(tex))
     ? "scientific-document"
     : "standard";
 }
@@ -153,16 +153,21 @@ export function normaliseTeXCitationLinks($: ReturnType<typeof load>, root: any,
  * accessible `data-tex` contract, and syndicated content can carry it too.
  */
 export function preserveSemanticFormulaCarriers($: ReturnType<typeof load>, root: any, formulas: FormulaDocument): void {
-  const carriers = root.find(".ztext-math[data-tex], [data-reader-tex], [data-tex][data-eeimg]").toArray()
+  const carriers = root.find(".ztext-math[data-tex], [data-reader-tex], [data-tex][data-eeimg], .katex.math.inline, .katex.math.display").toArray()
     .sort((left: any, right: any) => nodeDepth(left) - nodeDepth(right));
   for (const node of carriers) {
     if (!isNodeWithinRoot(root, node)) continue;
     const element = $(node);
     if (isLiteralMathContext(element)) continue;
-    const tex = String(element.attr("data-tex") || element.attr("data-reader-tex") || "").trim();
+    // Pandoc's client-side KaTeX output declares the engine, math
+    // content and mode. A rendered subtree or just ".katex" is not TeX.
+    const declared = element.attr("data-tex") || element.attr("data-reader-tex");
+    const pending = !declared && element.is(".katex.math") && element.hasClass("inline") !== element.hasClass("display")
+      && node.children?.length === 1 && node.children[0].type === "text";
+    const tex = String(declared || (pending ? element.text() : "")).trim();
     if (!tex) continue;
-    const displayMode = semanticFormulaDisplayMode(element, tex);
-    const normalised = displayMode ? tex.replace(/\\\\\s*$/, "").trim() : tex;
+    const displayMode = pending ? element.hasClass("display") : semanticFormulaDisplayMode(element, tex);
+    const normalised = displayMode && element.attr("data-tex") ? tex.replace(/\\\\\s*$/, "").trim() : tex;
     if (!normalised) {
       element.remove();
       continue;
@@ -201,7 +206,7 @@ function isLiteralMathContext(element: any): boolean {
 export function preserveMathScripts($: ReturnType<typeof load>, root: any, formulas: FormulaDocument): void {
   root.find("script").each((_index: number, node: any) => {
     const script = $(node);
-    if (!isMathScript(script)) return;
+    if (!isMathScript(script) || isLiteralMathContext(script)) return;
     const type = (script.attr("type") || "").toLowerCase();
     // Cheerio treats a script body as raw HTML, so `.text()` can be empty.
     const tex = (script.html() || script.text()).trim();
@@ -219,6 +224,12 @@ export function preserveMathScripts($: ReturnType<typeof load>, root: any, formu
     // rendered MathJax has been reconciled below, so it never reaches the
     // renderer or user-visible HTML.
     const source = mathCarrierSource(tex, type.includes("mode=display"));
+    // Some publishers leave a text preview right after the script.
+    // Only consume a complete, unannotated copy, never a later sibling.
+    const next = node.nextSibling;
+    if (source.displayMode && next?.name === "span" && !Object.keys(next.attribs).length
+        && next.children.length === 1 && next.children[0].type === "text"
+        && next.children[0].data.trim() === source.tex && source.tex.includes("\\")) $(next).remove();
     const token = formulas.add(source.tex, source.displayMode, "mathjax-script");
     const index = formulas.records.length - 1;
     script.replaceWith(`<span data-reader-math-source="${index}">${token}</span>`);
@@ -358,7 +369,7 @@ function sameMathSource(left: string, right: string): boolean {
 
 function normaliseMathSourceForComparison(value: string): string {
   let tex = value.trim();
-  const environment = "equation\\*?|displaymath|align\\*?|gather\\*?|multline\\*?|array|cases|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|smallmatrix|aligned";
+  const environment = "equation\\*?|displaymath|align\\*?|gather\\*?|multline\\*?|eqnarray\\*?|split|array|cases|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|smallmatrix|aligned";
   const wrappedEnvironment = new RegExp(`^\\\\begin\\{(${environment})\\}([\\s\\S]*?)\\\\end\\{\\1\\}$`);
   tex = tex.replace(wrappedEnvironment, "$2");
   return tex.replace(/\s+/g, " ").trim();
@@ -405,6 +416,24 @@ export function materializeFormulaAnchors($: ReturnType<typeof load>, root: any,
     if (!cursor) continue;
     replacement += escapeHtml(value.slice(cursor));
     $(node).replaceWith(replacement);
+  }
+  // HTML generators may put each display delimiter in its own paragraph.
+  // Remove the pair only around one already-anchored block under this parent.
+  function adjacent(node: any, side: "prev" | "next") {
+    let sibling = node[side];
+    while (sibling?.type === "text" && !sibling.data.trim()) sibling = sibling[side];
+    if (sibling?.name === "p" && !Object.keys(sibling.attribs).length && sibling.children.length === 1
+        && sibling.children[0].type === "text") return sibling;
+  }
+  for (const node of root.find("[data-reader-formula-anchor]").toArray()) {
+    if (!formulas.anchorRecord(node)?.displayMode) continue;
+    const before = adjacent(node, "prev"), after = adjacent(node, "next");
+    if (!before || !after) continue;
+    const open = before.children[0].data.trim(), close = after.children[0].data.trim();
+    if ((open === "\\[" && close === "\\]") || (open === "$$" && close === "$$")) {
+      $(before).remove();
+      $(after).remove();
+    }
   }
 }
 
@@ -670,7 +699,7 @@ function collectEquationMetadata(records: FormulaRecord[]): FormulaRenderPlan["e
 }
 
 function isMultiRowDisplayEnvironment(tex: string): boolean {
-  return /\\begin\{(?:align\*?|gather\*?|multline\*?)\}/.test(tex);
+  return /\\begin\{(?:align|gather|multline|eqnarray)\*?\}/.test(tex);
 }
 
 function tryRenderTeX(
@@ -732,7 +761,7 @@ function recoverUndefinedOperatorFunction(tex: string, name: string | undefined,
 
 function scientificFormulaRequest(item: PreparedFormula, equations: EquationIndex): MathJaxDocumentExpression {
   const metadata = equations.byToken.get(item.record.token);
-  const tex = normalizeTeXText(prepareEquationTeX(item.record.tex, equations.labels, { preserveNativeTags: metadata?.nativeTags === true }));
+  const tex = readerTeXInput(prepareEquationTeX(item.record.tex, equations.labels, { preserveNativeTags: metadata?.nativeTags === true }));
   return {
     tex,
     displayMode: item.record.displayMode,

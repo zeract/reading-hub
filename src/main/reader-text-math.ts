@@ -1,3 +1,5 @@
+import { opensLastDollarPair } from "../shared/tex";
+import { standaloneGreek } from "../shared/article-math";
 import type { Cheerio, CheerioAPI } from "cheerio";
 import type { Element, Text } from "domhandler";
 import { mathAt } from "../shared/markdown-math";
@@ -26,14 +28,18 @@ function restoreScripts($: CheerioAPI, text: string, pairs: Emphasis[], expressi
   for (const { node, start, end } of pairs) {
     const left = owner(start), right = owner(end);
     if (!left || !right || start === end) continue;
-    const star = /[_^]/.test(text[start - 1]) && /[_^]/.test(text[end - 1]);
-    const subscript = left === right && text[start - 1] === "}" && /[{\\]/.test(text[start])
+    const star = node.name === "em" && /[_^]/.test(text[start - 1]) && /[_^]/.test(text[end - 1]);
+    const subscript = node.name === "em" && /\\math(?:bb|cal|bf|rm|sf|it|scr|frak)\{[a-zA-Z]\}$/.test(text.slice(left.start, start)) && /[{\\]/.test(text[start])
       && /[a-zA-Z0-9}]/.test(text[end - 1]) && text[end] === "{";
-    if (!star && !subscript) continue;
+    // A Markdown strike can consume two TeX ties. Without a separator,
+    // an adjacent letter would become part of the preceding control word.
+    const ties = node.name === "del" && left === right && [start, end].some(offset =>
+      /\\[a-zA-Z]+$/.test(text.slice(left.start, offset)) && /[a-zA-Z]/.test(text[offset]));
+    if (!star && !subscript && !ties) continue;
     for (const [expr, offset] of [[left, start], [right, end]] as const) {
       let group = inserts.get(expr);
       if (!group) inserts.set(expr, group = new Map());
-      group.set(offset, star ? "*" : "_");
+      group.set(offset, star ? "*" : ties ? "~" : "_");
     }
     $(node).replaceWith($(node).contents());
   }
@@ -49,14 +55,37 @@ function restoreScripts($: CheerioAPI, text: string, pairs: Emphasis[], expressi
 
 // Match outer delimiters once, in reading order, before an inner environment
 // can acquire its own marker. Never turn a semantic carrier into TeX input.
-function expressionsIn(text: string, markers: RegExp): Expression[] {
+function expressionsIn(text: string, markers: RegExp, imageDescription: boolean): Expression[] {
   const result: Expression[] = [];
   function scan(offset: number, limit: number) {
     const run = text.slice(offset, limit);
+    // An HTML source wrap collapses to a space. Keep hard <br> breaks and
+    // paragraph boundaries distinct from this HTML-only inline view.
+    const inline = run.includes("$") ? run.replace(/\n/g, " ") : run;
+    let unmatchedDollar = false;
     for (let i = 0; i < run.length;) {
-      const match = mathAt(run, i);
+      const match = mathAt(run[i] === "$" && run[i+1] !== "$" ? inline : run, i);
       if (!match) {
+        if (run[i] === "$") unmatchedDollar = true;
         i += run.startsWith("$$", i) ? 2 : 1;
+        continue;
+      }
+      if (run[i] === "$" && !match.displayMode && inline !== run) {
+        // Preserve TeX line comments and original source offsets.
+        const source = run.slice(i + 1, match.end - 1);
+        if (source.includes("\n") && /\s$/.test(source) && opensLastDollarPair(run, match.end - 1)) {
+          i++;
+          continue;
+        }
+        match.tex = source.trim();
+      }
+      // A caption copied from literal image alt text can contain $ as
+      // a character in the middle of a word. It cannot close a preceding
+      // expression or open the next one in that description.
+      if (imageDescription && !match.displayMode && run[i] === "$" && /\s/.test(match.tex) && !match.tex.includes("\\") &&
+          (unmatchedDollar || match.tex.endsWith("{")) &&
+          [i, match.end - 1].some(k => /[A-Za-z]/.test(run[k-1] || "") && /[A-Za-z]/.test(run[k+1] || ""))) {
+        i = match.end;
         continue;
       }
       result.push({ ...match, start: offset + i, end: offset + match.end });
@@ -88,7 +117,7 @@ function replaceExpressions($: CheerioAPI, parts: Part[], matches: Expression[],
       const item = matches[current];
       if (item.start >= start) {
         value += node.data.slice(cursor - start, item.start - start);
-        value += formulas.add(item.tex.replace(/\u00a0/g, " "), item.displayMode, "text");
+        value += formulas.add(item.tex.replace(/\u00a0/g, " ").replace(/\r/g, "\n"), item.displayMode, "text");
       }
       cursor = item.end;
       if (cursor > end) break;
@@ -98,10 +127,6 @@ function replaceExpressions($: CheerioAPI, parts: Part[], matches: Expression[],
   }
 }
 
-// A standalone Greek control word is a complete symbol. Do not infer a
-// formula from its neighbors or from ordinary prose containing a backslash.
-const greek = /(?<![^\s({[=+,;（，。；：])\\(?:alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|varkappa|lambda|mu|nu|xi|omicron|pi|varpi|rho|varrho|sigma|varsigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?=$|[\s)}\],.:;!?，。：；！？）])/gu;
-
 /** Tokenize a contiguous run of prose, never a whole serialized subtree. */
 export function preserveTextMath($: CheerioAPI, root: Cheerio<Element>, formulas: FormulaDocument): void {
   const markers = formulas.tokenPattern();
@@ -110,7 +135,10 @@ export function preserveTextMath($: CheerioAPI, root: Cheerio<Element>, formulas
   let text = "", parts: Part[] = [], pairs: Emphasis[] = [];
   function flush() {
     if (/[$\\]/.test(text)) {
-      const matches = expressionsIn(text, markers);
+      const caption = text.includes("$") && $(parts[0].node).parent("figcaption");
+      const imageDescription = !!caption && caption.length === 1 &&
+        caption.siblings("img").attr("alt") === text.trim().replace(/\s+/g, " ");
+      const matches = expressionsIn(text, markers, imageDescription);
       if (matches.length) {
         hasFormula = true;
         restoreScripts($, text, pairs, matches);
@@ -120,7 +148,7 @@ export function preserveTextMath($: CheerioAPI, root: Cheerio<Element>, formulas
       if (text.includes("\\") && !$(parts[0].node).parents("a").length) {
         let i = 0;
         const symbols: Expression[] = [];
-        for (const m of text.matchAll(greek)) {
+        for (const m of text.matchAll(standaloneGreek)) {
           while (matches[i]?.end <= m.index) i++;
           if (matches[i]?.start <= m.index) continue;
           symbols.push({ start: m.index, end: m.index + m[0].length, tex: m[0], displayMode: false });
@@ -144,12 +172,12 @@ export function preserveTextMath($: CheerioAPI, root: Cheerio<Element>, formulas
         parts.push({ node, start, end: text.length });
       } else if (node.type === "tag") {
         if (node.name === "br") {
-          text += "\n";
+          text += "\r";
           parts.push({ node, start, end: text.length });
         } else if (transparent.has(node.name) && !Object.keys(node.attribs).length) {
           const run = parts;
           walk(node);
-          if (node.name === "em" && run === parts) pairs.push({ node, start, end: text.length });
+          if ((node.name === "em" || node.name === "del") && run === parts) pairs.push({ node, start, end: text.length });
         } else {
           flush();
           if (node.name !== "code" && node.name !== "pre" && node.name !== "kbd") {

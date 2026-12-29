@@ -423,6 +423,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
  * wrapper rather than patched through `.katex-html > .base/.tag` selectors.
  */
 .article-body .katex { font-size: 1.02em; }
+.article-body [data-reader-inline-scroll] { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; scrollbar-width: thin; }
 /* The generated reader wrapper owns vertical rhythm only. Formula overflow is
  * isolated in a dedicated viewport, so an app-owned equation number never
  * scrolls away or collides with a wide KaTeX/MathJax body. */

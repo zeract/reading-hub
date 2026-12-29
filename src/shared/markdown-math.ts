@@ -82,7 +82,7 @@ function delimitedMath(input: string, index: number, open: string, close: string
 }
 
 function environmentMath(input: string, index: number): MathMatch | undefined {
-  const start = input.slice(index).match(/^\\begin\{(align\*?|aligned|equation\*?|gather\*?|gathered|multline\*?|cases|array|smallmatrix|matrix|pmatrix|bmatrix|vmatrix|Vmatrix)\}/);
+  const start = input.slice(index).match(/^\\begin\{(align\*?|aligned|eqnarray\*?|split|equation\*?|gather\*?|gathered|multline\*?|cases|array|smallmatrix|matrix|pmatrix|bmatrix|vmatrix|Vmatrix)\}/);
   if (!start) return undefined;
   const environment = start[1];
   const boundary = /\\(begin|end)\{([A-Za-z]+\*?)\}/g;

@@ -23,6 +23,59 @@ it("escapes only literal underscores in explicit plain text arguments, once", ()
   ]) expect(normalizeTeXText(value)).toBe(value);
 });
 
+// a375dd1. Every combination of literal and already escaped punctuation
+// must keep the same text, alignment cells and surrounding math syntax.
+it("normalizes text punctuation once and leaves every other token intact", () => {
+  for (const command of ["text", "textrm", "texttt", "textbf", "textsf", "textit", "textnormal", "textup", "textsl", "textsc"]) {
+    const wrap = (body: string) => "x_i & \\" + command + " {" + body + "} & " + String.raw`\text{A&B} % \text{#ignored_id}`;
+    for (let mask = 0; mask < 8; mask++) {
+      const body = ["#", "&", "_"].map((mark, i) => (mask & (1 << i) ? "\\" : "") + mark + "x").join("");
+      const expected = wrap(String.raw`\#x\&x\_x`).replace("A&B", "A\\&B");
+      expect(normalizeTeXText(wrap(body))).toBe(expected);
+      expect(normalizeTeXText(expected)).toBe(expected);
+    }
+  }
+});
+
+it("preserves macro parameters, embedded math, verbatim text and incomplete arguments", () => {
+  for (const tex of [
+    String.raw`\def\name#1{\text{#1}}`, String.raw`\newcommand{\name}[1]{\text{#1&x}}`,
+    String.raw`\renewcommand*{\name}[1]{\texttt{#1}}`, String.raw`\gdef\name#1{\text{##1}}`,
+    String.raw`\newcolumntype{N}[1]{>{\text{#1}}c}`, String.raw`\NewDocumentCommand{\name}{m}{\text{#1}}`,
+    String.raw`\text{R&D $x_i$}+\text{#item \(x_i\)}+\text{a \ensuremath{x_i}}`,
+    String.raw`\text{#item \emph{a&b}}+\text{a&b%comment}`, String.raw`\text{a&b`,
+    String.raw`\verb*|\text{A&B}| + \\text{#A} + \label{ab_cd} + \mathrm{a_b} & b_j`
+  ]) expect(normalizeTeXText(tex)).toBe(tex);
+  const macro = String.raw`\def\name#1{\text{#1}}\name{abc}+\text{trial_1}`;
+  expect(load(renderAiTeX(macro, false).html!)("mtext").text()).toBe("abctrial_1");
+  const comment = String.raw`% \def\name#1{\text{#1}}` + "\n";
+  expect(normalizeTeXText(comment + "\\text{A&B}")).toBe(comment + "\\text{A\\&B}");
+});
+
+it.each([false, true])("keeps the authored TeX when rendering table text punctuation (scientific %s)", async scientific => {
+  const tex = String.raw`\begin{array}{lc}\text{#group_id} & x_i \\ \text{A&B} & \text{C\&D}\end{array}`;
+  const source = tex + (scientific ? "\\tag{4}" : "");
+  const html = '<script type="math/tex; mode=display">' + source + "</script>";
+  const result = await convertReaderContent({ kind: "formulas", entry, html, url: entry.url }, new ScientificMathRenderer());
+  expect(result?.article.formulaDiagnostics).toMatchObject({ rendered: 1, displayRendered: 1, fallback: 0, dropped: 0 });
+  const $ = load(articleDocumentHtml(result!.article.document!));
+  expect($(".katex-error, .reader-math-source, mjx-merror")).toHaveLength(0);
+  if (scientific) {
+    expect($("mjx-container").attr("data-reader-tex")).toBe(source);
+    expect($("mjx-container > svg")).toHaveLength(1);
+    // The SVG references glyphs by hexadecimal code point.
+    expect($('use[href$="-23"]')).toHaveLength(1);
+    expect($('use[href$="-26"]')).toHaveLength(2);
+    expect($('use[href$="-5F"]')).toHaveLength(1);
+  } else {
+    expect($("annotation").text()).toBe(source);
+    expect($("mtext").map((_, el) => $(el).text()).get()).toEqual(["#group_id", "A&B", "C&D"]);
+    expect($("mtr")).toHaveLength(2);
+    expect($("mtd")).toHaveLength(4);
+    expect($("msub")).toHaveLength(1);
+  }
+});
+
 it("renders an authored table without changing its TeX, math subscripts, or code", async () => {
   const html = '<p>Independent example with a table and code.</p><script type="math/tex; mode=display">' + table +
     '</script><pre><code>\\text{trial_run_2}</code></pre><span class="ztext-math" data-tex="q_i+\\text{test_set}"></span>';
@@ -51,9 +104,12 @@ it("uses the same text semantics with numbered MathJax SVG and keeps failures li
 });
 
 it("renders text identifiers in AI answers and legacy Markdown without rewriting the asset", () => {
-  const tex = String.raw`x_i+\text{trial_2}`;
-  expect(load(renderAiTeX(tex, false).html!)("mtext").text()).toBe("trial_2");
+  const tex = String.raw`x_i+\text{#trial_2&A}`;
+  expect(load(renderAiTeX(tex, false).html!)("mtext").text()).toBe("#trial_2&A");
   const doc = articleDocumentFromMarkdown("$" + tex + "$");
   expect(articleDocumentText(doc)).toBe(tex);
-  expect(load(articleDocumentHtml(doc))("msub")).toHaveLength(1);
+  const $ = load(articleDocumentHtml(doc));
+  expect($("msub")).toHaveLength(1);
+  expect($("mtext").text()).toBe("#trial_2&A");
+  expect($("annotation").text()).toBe(tex);
 });

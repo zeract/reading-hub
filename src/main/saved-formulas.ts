@@ -1,5 +1,5 @@
 import { validArticleDocument, type ArticleDocument, type ArticleNode, type AssetNode } from "../shared/article-document";
-import { normalizeTeXText } from "../shared/tex";
+import { readerTeXInput } from "./reader-tex-layout";
 import { mathCarrierSource } from "../shared/markdown-math";
 import type { ReaderArticle } from "../shared/types";
 import { throwIfAborted } from "./cancellation";
@@ -24,7 +24,7 @@ export async function restoreFormulaPresentation(
     if (tag !== "code" || attrs.class !== (node.display ? "reader-math-source reader-math-source--block" : "reader-math-source")
       || children.length !== 1 || children[0].type !== "text" || children[0].text !== node.tex) return;
     const source = mathCarrierSource(node.tex, Boolean(node.display));
-    if (source.tex !== node.tex || normalizeTeXText(node.tex) !== node.tex) candidates.push({ original: node, ...source });
+    if (source.tex !== node.tex || readerTeXInput(node.tex) !== node.tex) candidates.push({ original: node, ...source });
   }
   document.children.forEach(collect);
   if (!candidates.length || candidates.length > counts.fallback) return article;

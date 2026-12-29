@@ -28,6 +28,54 @@ function deferOffscreenProse(body: HTMLDivElement) {
   }
 }
 
+// KaTeX can wrap between terms, but a single term can exceed the column.
+// Making all inline math scrollable changes its baseline, even when it fits.
+function constrainInlineMath(body: HTMLDivElement) {
+  const formulas = body.querySelectorAll<HTMLElement>(".katex:not([data-reader-equation] *, .katex-display *, table *, pre *)");
+  if (!formulas.length) return;
+
+  const deferred = body.querySelector("[data-reader-prose] .katex");
+  let width = 0, font = "", frame = 0;
+  const measure = () => {
+    width = body.clientWidth;
+    font = getComputedStyle(body).fontSize;
+    if (!width) return;
+    // Containment can keep an overflowing paragraph out of body.scrollWidth.
+    // Avoid forcing layout for one that Chromium is still deferring.
+    const overflow = body.scrollWidth > width + 1;
+    const column = body.getBoundingClientRect();
+    const changes: HTMLElement[] = [];
+    for (const formula of formulas) {
+      const scrolling = formula.hasAttribute("data-reader-inline-scroll");
+      if (!scrolling && !overflow && !deferred) continue;
+      if (deferred && formula.checkVisibility?.({ contentVisibilityAuto: true }) === false) continue;
+      if (scrolling) {
+        if (formula.scrollWidth <= formula.clientWidth + 1) changes.push(formula);
+        continue;
+      }
+      const rect = formula.getBoundingClientRect();
+      if (rect.width && (rect.right > column.right + 1 || rect.left < column.left - 1)) changes.push(formula);
+    }
+    for (const formula of changes) formula.toggleAttribute("data-reader-inline-scroll");
+  };
+  const schedule = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure(); }); };
+  measure();
+  const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+    if (width !== body.clientWidth || font !== getComputedStyle(body).fontSize) schedule();
+  });
+  resize?.observe(body);
+  body.ownerDocument.fonts?.addEventListener("loadingdone", measure);
+  body.addEventListener("toggle", schedule, true);
+  body.addEventListener("contentvisibilityautostatechange", schedule, true);
+  return () => {
+    resize?.disconnect();
+    body.ownerDocument.fonts?.removeEventListener("loadingdone", measure);
+    body.removeEventListener("toggle", schedule, true);
+    body.removeEventListener("contentvisibilityautostatechange", schedule, true);
+    if (frame) cancelAnimationFrame(frame);
+  };
+}
+
 type BodyContent = {
   document?: ArticleDocument;
   html?: string;
@@ -55,6 +103,7 @@ export function ArticleBody({ document, html = "", sourceUrl, bodyRef, ...props 
     if (markup.length >= LARGE_MARKUP_LENGTH) deferOffscreenProse(element);
     committed.current = { element, document, html, sourceUrl };
   }, [document, html, sourceUrl]);
+  useLayoutEffect(() => constrainInlineMath(body.current!), [document, html, sourceUrl]);
   useImperativeHandle(bodyRef, () => body.current!, []);
   useEffect(() => body.current ? renderReaderDiagrams(body.current) : undefined, [document, html, sourceUrl]);
   return <div {...props} ref={body} className="article-body" />;

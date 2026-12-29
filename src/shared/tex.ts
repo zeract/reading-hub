@@ -24,12 +24,29 @@ export function inlineDollarMathAt(input: string, index: number): InlineDollarMa
       continue;
     }
     if (/[0-9]/.test(input[cursor + 1] || "")) return undefined;
-    if (/\s/.test(input[cursor - 1]) && input[cursor + 1] && !/[\s.,;:!?)\]}%。，；：！？）》】'"’”\-]/u.test(input[cursor + 1])) return undefined;
+    if (/\s/.test(input[cursor - 1]) && /\s/.test(input[cursor + 1] || "") && opensLastDollarPair(input, cursor)) return undefined;
+    if (/\s/.test(input[cursor - 1]) && input[cursor + 1] && !/[\s.,;:!?)\]}%。，；：！？）》】'"’”\-]/u.test(input[cursor + 1])) {
+      // Padded pairs may touch unspaced CJK prose. Do not consume the
+      // opener of a later, complete pair after an unmatched price.
+      if (!/\s/.test(input[index + 1]) || !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(input[cursor + 1])
+          || opensLastDollarPair(input, cursor)) return undefined;
+    }
     const tex = input.slice(index + 1, cursor).trim();
     if (!tex) return undefined;
     return { tex, end: cursor + 1 };
   }
   return undefined;
+}
+
+/** Look ahead only to the next two unescaped boundaries in the run. */
+export function opensLastDollarPair(input: string, index: number): boolean {
+  let found = false;
+  for (let j = index + 1; j < input.length && !/[\r\n]/.test(input[j]); j++) {
+    if (input[j] !== "$" || isEscapedDelimiter(input, j)) continue;
+    if (found) return false;
+    found = true;
+  }
+  return found;
 }
 
 export function isEscapedDelimiter(input: string, index: number): boolean {
@@ -39,17 +56,25 @@ export function isEscapedDelimiter(input: string, index: number): boolean {
 }
 
 /**
- * Some web TeX uses literal underscores in text identifiers. Both local
- * engines require an escape there. Only accept a complete plain text argument
- * with optional escaped punctuation. Leave embedded math and commands alone.
+ * Some web TeX uses literal _, # and & in text labels. Escape them only in
+ * complete plain text arguments with optional escaped punctuation. Leave
+ * embedded math, alignment markers and macro parameters alone.
  * This is renderer input only, never a replacement for the source asset.
  */
 export function normalizeTeXText(tex: string): string {
-  if (!tex.includes("_") || !tex.includes("\\text")) return tex;
+  if (!tex.includes("\\text") || !/[_#&]/.test(tex)) return tex;
   const tokens = /%[^\r\n]*|\\(?:[A-Za-z]+|[\s\S])/g;
   const plainGroup = /\s*\{(?:[^\\{}$%]|\\[_{}$%&# ])*\}/y;
+  let punctuation = /\\.|[_#&]/g;
   let output = "", cursor = 0;
   for (let token; (token = tokens.exec(tex));) {
+    // The reader extracts declarations first. In standalone TeX, retain
+    // only the old underscore rule from a declaration onwards: # can name
+    // a parameter and & can be an alignment token in its expansion.
+    if (/^\\(?:[gex]?def|newcolumntype|DeclareMathOperator)$/.test(token[0])
+      || /^\\(?:new|renew|provide|declare)(?:(?:expandable)?document|robust)?(?:command|environment)$/i.test(token[0])) {
+      punctuation = /\\.|_/g;
+    }
     if (token[0] === "\\verb") {
       const start = tokens.lastIndex + Number(tex[tokens.lastIndex] === "*");
       const end = tex.indexOf(tex[start], start + 1);
@@ -61,7 +86,7 @@ export function normalizeTeXText(tex: string): string {
     plainGroup.lastIndex = tokens.lastIndex;
     const group = plainGroup.exec(tex);
     if (!group) continue;
-    output += tex.slice(cursor, tokens.lastIndex) + group[0].replace(/\\.|_/g, part => part === "_" ? "\\_" : part);
+    output += tex.slice(cursor, tokens.lastIndex) + group[0].replace(punctuation, part => part.length === 1 ? "\\" + part : part);
     cursor = tokens.lastIndex = plainGroup.lastIndex;
   }
   return output + tex.slice(cursor);
