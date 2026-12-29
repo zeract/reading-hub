@@ -6,6 +6,7 @@ import {renderReaderKaTeX} from "./reader-katex";
 import {splitEquationRows} from "./reader-equation-rows";
 import {mergeMathMacros,katexMacros,extractMacroDeclarations,readTeXGroup,type MathMacroScope} from "./reader-math-macros";
 import {normalizeTeXText} from "../shared/tex";
+import {mathCarrierSource} from "../shared/markdown-math";
 import type {ReaderFormulaDiagnostics,ReaderRenderProfile,ReaderArticle} from "../shared/types";
 import {ScientificMathRenderer,type MathJaxDocumentExpression} from "./mathjax-renderer";
 import {publicDocumentUrl as safeUrl} from "./html-document-url";
@@ -166,7 +167,8 @@ export function preserveSemanticFormulaCarriers($: ReturnType<typeof load>, root
       element.remove();
       continue;
     }
-    element.replaceWith(formulas.add(normalised, displayMode, "semantic"));
+    const source = mathCarrierSource(normalised, displayMode);
+    element.replaceWith(formulas.add(source.tex, source.displayMode, "semantic"));
   }
 }
 
@@ -216,7 +218,8 @@ export function preserveMathScripts($: ReturnType<typeof load>, root: any, formu
     // formula. The marker is collapsed back to plain placeholder text after
     // rendered MathJax has been reconciled below, so it never reaches the
     // renderer or user-visible HTML.
-    const token = formulas.add(tex, type.includes("mode=display"), "mathjax-script");
+    const source = mathCarrierSource(tex, type.includes("mode=display"));
+    const token = formulas.add(source.tex, source.displayMode, "mathjax-script");
     const index = formulas.records.length - 1;
     script.replaceWith(`<span data-reader-math-source="${index}">${token}</span>`);
   });
@@ -245,9 +248,9 @@ export function preserveRenderedMath($: ReturnType<typeof load>, root: any, form
     // which can shift later equation numbers and macro scope. Only process
     // nodes still reachable from this reader root.
     if (!isNodeWithinRoot(root, node) || isLiteralMathContext(element)) continue;
-    const tex = renderedMathSource(element);
-    if (tex) {
-      const displayMode = isRenderedMathDisplay(element);
+    const source = renderedMathSource(element);
+    if (source) {
+      const { tex, displayMode } = mathCarrierSource(source, isRenderedMathDisplay(element));
       const authored = adjacentAuthoredMath($, element, formulas);
       if (authored && sameMathSource(authored.tex, tex)) {
         // The source script is authoritative. Keep its original position and
@@ -348,15 +351,13 @@ function adjacentAuthoredMath($: ReturnType<typeof load>, element: any, formulas
   return undefined;
 }
 
-/** Ignores source-format whitespace and top-level display wrappers only. */
+/** Carrier delimiters have already been resolved before comparing copies. */
 function sameMathSource(left: string, right: string): boolean {
   return normaliseMathSourceForComparison(left) === normaliseMathSourceForComparison(right);
 }
 
 function normaliseMathSourceForComparison(value: string): string {
   let tex = value.trim();
-  tex = tex.replace(/^\$\$([\s\S]*?)\$\$$/, "$1");
-  tex = tex.replace(/^\\\[([\s\S]*?)\\\]$/, "$1");
   const environment = "equation\\*?|displaymath|align\\*?|gather\\*?|multline\\*?|array|cases|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|smallmatrix|aligned";
   const wrappedEnvironment = new RegExp(`^\\\\begin\\{(${environment})\\}([\\s\\S]*?)\\\\end\\{\\1\\}$`);
   tex = tex.replace(wrappedEnvironment, "$2");

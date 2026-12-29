@@ -96,3 +96,44 @@ it("keeps nested same-name environments and preexisting carriers atomic", () => 
   const { ordered } = inspect('<p>'+tex+' <span class="ztext-math" data-tex="z_i"></span> $f$</p>');
   expect(ordered).toEqual([[tex,true],["z_i",false],["f",false]]);
 });
+
+it("decodes a single explicit delimiter pair in a semantic source exactly as in prose", () => {
+  const tex = raw`\#E(\mathbb F_p)=p+1-a_p`;
+  for (const [open, close] of delimiters) {
+    const wrapped = open + " " + tex + " " + close;
+    for (const html of [
+      `<span data-reader-tex="${wrapped}"></span>`,
+      `<span data-eeimg="1" data-tex="${wrapped}"></span>`,
+      `<span class="ztext-math" data-tex="${wrapped}"><span class="katex">preview</span></span>`,
+      `<script type="math/tex">${wrapped}</script>`,
+      `<mjx-container><mjx-annotation encoding="application/x-tex">${wrapped}</mjx-annotation></mjx-container>`
+    ]) {
+      expect(inspect(html).ordered, html).toEqual([[tex, open === "$$" || open === "\\["]]);
+    }
+    expect(inspect(`<span data-display="true" data-reader-tex="${wrapped}"></span>`).ordered).toEqual([[tex,true]]);
+  }
+});
+
+it("does not peel partial, escaped, adjacent or unmatched wrappers, or reinterpret a TeX environment", () => {
+  for (const source of [raw`\\[x\\]`, raw`\[x\\]`, raw`\[x\] + \[y\]`, "$x$ $y$", raw`\[x\] after`,
+    raw`\[x\)`, raw`\( \)`, raw`\begin{matrix}x\end{matrix}`, raw`\$5`]) {
+    expect(inspect(`<span data-reader-tex="${source}"></span>`).ordered, source).toEqual([[source,false]]);
+  }
+  const frame = raw`<mjx-container data-latex="\[ x_i \]"></mjx-container>`;
+  const script = '<script type="math/tex">x_i</script>';
+  for (const html of [frame + script, script + frame]) expect(inspect(html).ordered).toEqual([["x_i",true]]);
+  expect(inspect(raw`<pre><span data-reader-tex="\[x\]">literal</span></pre>`).ordered).toEqual([]);
+});
+
+it("renders escaped punctuation and both subscripts inside a display carrier through structured storage", async () => {
+  const tex = raw`\#E(\mathbb F_p)=p+1-a_p`;
+  const html = raw`<p>Before this independent example.</p><p><span data-tex="\[ ${tex} \]" data-eeimg="1"></span></p>`;
+  const result = await convertReaderContent({kind:"feed",html,url,entry}, new ScientificMathRenderer());
+  expect(result?.article.formulaDiagnostics).toMatchObject({total:1, semantic:1, rendered:1, displayRendered:1, dropped:0, fallback:0});
+  const $ = load(articleDocumentHtml(result!.article.document!));
+  const block = $("[data-reader-equation]");
+  expect(block.find("annotation").text()).toBe(tex);
+  expect(block.find("msub")).toHaveLength(2);
+  expect(block.find(".katex-html").text()).toContain("#");
+  expect(block.find(".mathbb").text()).toBe("F");
+});

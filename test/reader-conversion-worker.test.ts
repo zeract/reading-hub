@@ -140,3 +140,39 @@ it("restores only independent saved fallbacks offline without changing the snaps
       expect(calls).toBe(0);
     } finally { await reader.close(); }
 });
+
+it("reopens saved inline fallbacks with explicit display delimiters as two block equations", async () => {
+    const { structuredSourceHash } = await import("../src/main/document-rewrite");
+    const { load } = await import("cheerio");
+    const { ArticleReader } = await import("../src/main/article-reader");
+    const { articleDocumentFromHtml, articleDocumentFromMarkdown, articleDocumentMarkdown } = await import("../src/main/article-document");
+    const { articleDocumentHtml } = await import("../src/shared/article-document");
+    const expressions = [String.raw`\#E(\mathbb F_p)=p+1-a_p`, "y=x"];
+    const document = articleDocumentFromHtml(expressions.map(tex =>
+      `<code class="reader-math-source">\\[ ${tex} \\]</code>`
+    ).join("<p>Between equations</p>"));
+    const formulaDiagnostics = {
+      total: 2, semantic: 2, mathJaxScript: 0, mathJaxFrame: 0, text: 0, display: 0, rendered: 0, fallback: 2,
+      dropped: 0, displayRendered: 0, displayFallback: 0, displayDropped: 0, formulaRenderPolicy: "standard" as const
+    };
+    const article = { entryId: entry.id, url: entry.url, title: entry.title, renderProfile: "standard" as const,
+      contentHtml: "", document, formulaDiagnostics };
+    const original = JSON.stringify(article);
+    const reader = new ArticleReader({} as never, {} as never, undefined, undefined, new ReaderConversionClient(file));
+    try {
+      const result = await reader.presentSavedArticle(entry, article);
+      expect(JSON.stringify(article)).toBe(original);
+      expect(result.formulaDiagnostics).toEqual({ ...formulaDiagnostics, display: 2, rendered: 2, displayRendered: 2, fallback: 0 });
+      expect(result.document!.children.map(n => n.id)).toEqual(document.children.map(n => n.id));
+      expect(structuredSourceHash(result.document!)).toBe(structuredSourceHash(document));
+      expect(await reader.presentSavedArticle(entry, result)).toEqual(result);
+      const $ = load(articleDocumentHtml(result.document!), {}, false);
+      expect($(".reader-math-source")).toHaveLength(0);
+      expect($(".katex-display")).toHaveLength(2);
+      expect($('.katex-display annotation[encoding="application/x-tex"]').map((_, el) => $(el).text()).get()).toEqual(expressions);
+      const exported = articleDocumentMarkdown(result.document!);
+      expect(exported).toBe(articleDocumentMarkdown(document));
+      const roundTrip = load(articleDocumentHtml(articleDocumentFromMarkdown(exported)));
+      expect(roundTrip(".katex-display annotation").map((_, el) => roundTrip(el).text()).get()).toEqual(expressions);
+    } finally { await reader.close(); }
+});

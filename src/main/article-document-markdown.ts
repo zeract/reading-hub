@@ -1,4 +1,5 @@
 import { articleDocumentHtml, validArticleDocument, type ArticleDocument, type ArticleNode, type ElementNode } from '../shared/article-document';
+import { mathCarrierSource } from '../shared/markdown-math';
 
 const escapeText = (text: string) => text.replace(/[\\`*_[\]<>#!|$~.+()-]/g, '\\$&');
 const destination = (url: string) => `<${url.replace(/[<>\s]/g, c => encodeURIComponent(c))}>`;
@@ -17,8 +18,9 @@ export function articleDocumentMarkdown(document: ArticleDocument): string {
     if (node.type === 'card') return `\n\n[${node.title.map(render).join('').trim()}](${destination(node.url)})\n\n`;
     if (node.type === 'asset') {
       if (node.kind === 'math' && node.tex) {
-        const tex = node.tag && !/\\tag\*?\s*\{/.test(node.tex) ? `${node.tex}\\tag{${node.tag}}` : node.tex;
-        return node.display ? `\n\n$$\n${tex}\n$$\n\n` : `$${tex}$`;
+        const source = mathCarrierSource(node.tex, Boolean(node.display));
+        const tex = node.tag && !/\\tag\*?\s*\{/.test(source.tex) ? `${source.tex}\\tag{${node.tag}}` : source.tex;
+        return source.displayMode ? `\n\n$$\n${tex}\n$$\n\n` : `$${tex}$`;
       }
       // Media attributes and authored code whitespace already belong to this node.
       return render(node.element);

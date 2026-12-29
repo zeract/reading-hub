@@ -65,6 +65,14 @@ export function mathAt(input: string, index: number): MathMatch | undefined {
   return undefined;
 }
 
+/** An explicit math field can hold bare TeX or one complete delimited
+ * expression. Environments are TeX themselves and keep their authored mode. */
+export function mathCarrierSource(tex: string, displayMode: boolean): Pick<MathMatch, "tex" | "displayMode"> {
+  const match = mathAt(tex, 0);
+  if (!match || match.end !== tex.length || match.tex === tex) return { tex, displayMode };
+  return { tex: match.tex, displayMode: displayMode || match.displayMode };
+}
+
 function delimitedMath(input: string, index: number, open: string, close: string, displayMode: boolean): MathMatch | undefined {
   let end = input.indexOf(close, index + open.length);
   while (end >= 0 && isEscapedDelimiter(input, end)) end = input.indexOf(close, end + 1);
