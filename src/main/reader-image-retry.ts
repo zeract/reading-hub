@@ -18,7 +18,10 @@ export function readerImageFailure(error: unknown): { reason: string; retryable:
     RobotsRateLimitedError: "robots_rate_limited", TaskPoolFullError: "busy",
     RobotsChallengeError: "access_challenge", AccessChallengeError: "access_challenge"
   };
-  return { reason: reasons[name] ?? "unclassified", retryable: isTransientReaderImageError(error) || name === "RobotsNetworkUnavailableError" };
+  // Only the durable queue may recheck an unavailable policy after restart
+  // or connectivity recovery. Rate limits and challenges have separate codes.
+  const reason = reasons[name] ?? "unclassified";
+  return { reason, retryable: isTransientReaderImageError(error) || reason === "robots_unavailable" };
 }
 /** Retry only transport failures and transient HTTP responses, never policy/type/size errors. */
 export async function retryReaderImage<T>(read:()=>Promise<T>, signal:AbortSignal):Promise<T> {

@@ -1,8 +1,13 @@
-import { load } from "cheerio";
+import { load, type Cheerio } from "cheerio";
+import type { Element } from "domhandler";
 import { parseSrcset } from "../shared/srcset";
 import { publicDocumentUrl as safeUrl } from "./html-document-url";
 import { normalText } from "./reader-html";
 const GENERATED_IMAGE_SIZE = /-(\d{1,5})x(\d{1,5})(?=\.[a-z0-9]{2,5}$)/i;
+const ORIGINAL_SOURCES = ["data-original", "data-original-src", "data-reader-noscript-src"];
+const RESOLUTION_SETS = ["data-srcset", "data-lazy-srcset", "data-reader-picture-srcset", "data-reader-noscript-srcset", "srcset"];
+const LAZY_SOURCES = ["data-actualsrc", "data-src", "data-lazy-src"];
+const IMAGE_ALTERNATIVES = [...ORIGINAL_SOURCES, ...RESOLUTION_SETS, ...LAZY_SOURCES];
 
 // An empty list is transparent spacing. Undefined ends a run, including
 // authored text nodes that element-only sibling traversal would skip.
@@ -14,8 +19,26 @@ function mediaImages($: ReturnType<typeof load>, node: any, allowWrappers: boole
   if (!normalText(wrapper.text()) && !wrapper.find("figure, figcaption, video").length) return wrapper.find("img").toArray();
 }
 
+// Inspect the authored dimensions before noscript expansion or sanitization
+// discards them. Never infer a beacon from the URL, host or position.
+function isEmptyPixel(image: Cheerio<Element>, container = image): boolean {
+  const style = image.attr("style")?.split(";").map(s => s.trim()) ?? [];
+  const tiny = (axis: "width" | "height") => {
+    const rules = style.filter(s => s.split(":")[0].trim().toLowerCase() === axis);
+    if (rules.length) return rules.every(s => /^(?:width|height)\s*:\s*(?:0|[01]px)\s*(?:!important)?$/i.test(s));
+    return /^[01]$/.test(image.attr(axis)?.trim() || "");
+  };
+  if (!tiny("width") || !tiny("height")) return false;
+  if (["alt", "title", "aria-label", ...IMAGE_ALTERNATIVES].some(name => normalText(image.attr(name) || ""))) return false;
+  return ![image, container].some(node => node.closest("picture,a").length
+    || normalText(node.closest("figure").find("figcaption").text()));
+}
+
 /** Hydrates common lazy-image and <picture> patterns before stripping markup. */
 export function hydrateLazyImages($: ReturnType<typeof load>, root: any, pageUrl: string): void {
+  root.find("img").each((_index: number, node: any) => {
+    if (isEmptyPixel($(node))) $(node).remove();
+  });
   root.find("picture").each((_index: number, node: any) => {
     const picture = $(node);
     const image = picture.find("img").first();
@@ -42,6 +65,7 @@ export function hydrateLazyImages($: ReturnType<typeof load>, root: any, pageUrl
     const replacement = $("<div>");
     fallbackImages.each((_fallbackIndex, fallbackNode) => {
       const fallbackImage = fallback(fallbackNode);
+      if (isEmptyPixel(fallbackImage, $(node))) return;
       const fallbackSources = imageSources(fallbackImage, pageUrl);
       const [fallbackSrc] = fallbackSources;
       if (!fallbackSrc) return;
@@ -72,7 +96,10 @@ export function hydrateLazyImages($: ReturnType<typeof load>, root: any, pageUrl
       if (alt) image.attr("alt", alt);
       replacement.append(image);
     });
-    $(node).replaceWith(replacement.children());
+    const images = replacement.children();
+    // Replacing with an empty collection breaks Cheerio's sibling links.
+    if (images.length) $(node).replaceWith(images);
+    else $(node).remove();
   });
   removeLocalDuplicateImages($, root, pageUrl);
 }
@@ -184,13 +211,7 @@ export function imageSource(element: any, pageUrl: string): string | undefined {
 
 /** Ordered, validated candidates retain the publisher's image equivalence. */
 function imageSources(element: any, pageUrl: string): string[] {
-  const srcsets = [
-    element.attr("data-srcset"),
-    element.attr("data-lazy-srcset"),
-    element.attr("data-reader-picture-srcset"),
-    element.attr("data-reader-noscript-srcset"),
-    element.attr("srcset")
-  ];
+  const srcsets = RESOLUTION_SETS.map(name => element.attr(name));
   const parentLink = element.closest("a");
   const linkedImage = parentLink.length && parentLink.find("img").length === 1 && !normalText(parentLink.text())
     ? safeUrl(parentLink.attr("href"), pageUrl) : undefined;
@@ -199,9 +220,7 @@ function imageSources(element: any, pageUrl: string): string[] {
     // An image-only link to an image file explicitly names the full-sized
     // media, unlike a link to an article or an unrelated download.
     linkedOriginal,
-    element.attr("data-original"),
-    element.attr("data-original-src"),
-    element.attr("data-reader-noscript-src"),
+    ...ORIGINAL_SOURCES.map(name => element.attr(name)),
     // A srcset describes resolution variants of the same image. The reader
     // has no viewport-specific source selection to preserve, so retain its
     // largest safe candidate instead of a lazy loader's lower-resolution
@@ -209,9 +228,7 @@ function imageSources(element: any, pageUrl: string): string[] {
     ...srcsets.flatMap((srcset) => parseSrcset(srcset))
       .sort((left, right) => (right.width ?? right.density ?? 1) - (left.width ?? left.density ?? 1))
       .map((candidate) => candidate.url),
-    element.attr("data-actualsrc"),
-    element.attr("data-src"),
-    element.attr("data-lazy-src"),
+    ...LAZY_SOURCES.map(name => element.attr(name)),
     element.attr("src")
   ];
   return [...new Set(values.map((value) => safeUrl(value, pageUrl)).filter((value): value is string => Boolean(value)))];
