@@ -1,4 +1,4 @@
-import { inlineDollarMathAt } from "./tex";
+import { inlineDollarMathAt, isEscapedDelimiter } from "./tex";
 
 export type AiMathSegment =
   | { type: "text"; value: string }
@@ -54,6 +54,9 @@ export function tokenizeAiMath(input: string): AiMathSegment[] {
 }
 
 export function mathAt(input: string, index: number): MathMatch | undefined {
+  if (input[index] !== "$" && input[index] !== "\\") return;
+  if (input[index] === "\\" && !["(", "[", "b"].includes(input[index+1])) return;
+  if (isEscapedDelimiter(input, index)) return;
   if (input.startsWith("$$", index)) return delimitedMath(input, index, "$$", "$$", true);
   if (input.startsWith("\\[", index)) return delimitedMath(input, index, "\\[", "\\]", true);
   if (input.startsWith("\\(", index)) return delimitedMath(input, index, "\\(", "\\)", false);
@@ -63,20 +66,26 @@ export function mathAt(input: string, index: number): MathMatch | undefined {
 }
 
 function delimitedMath(input: string, index: number, open: string, close: string, displayMode: boolean): MathMatch | undefined {
-  const end = input.indexOf(close, index + open.length);
+  let end = input.indexOf(close, index + open.length);
+  while (end >= 0 && isEscapedDelimiter(input, end)) end = input.indexOf(close, end + 1);
   if (end < 0) return undefined;
   const tex = input.slice(index + open.length, end).trim();
   return tex ? { tex, displayMode, end: end + close.length } : undefined;
 }
 
 function environmentMath(input: string, index: number): MathMatch | undefined {
-  const start = input.slice(index).match(/^\\begin\{(align\*?|aligned|equation\*?|gather\*?|gathered|multline\*?|cases|matrix|pmatrix|bmatrix|vmatrix|Vmatrix)\}/);
+  const start = input.slice(index).match(/^\\begin\{(align\*?|aligned|equation\*?|gather\*?|gathered|multline\*?|cases|array|smallmatrix|matrix|pmatrix|bmatrix|vmatrix|Vmatrix)\}/);
   if (!start) return undefined;
   const environment = start[1];
-  const close = `\\end{${environment}}`;
-  const closeIndex = input.indexOf(close, index + start[0].length);
-  if (closeIndex < 0) return undefined;
-  return { tex: input.slice(index, closeIndex + close.length), displayMode: true, end: closeIndex + close.length };
+  const boundary = /\\(begin|end)\{([A-Za-z]+\*?)\}/g;
+  boundary.lastIndex = index + start[0].length;
+  let depth = 1;
+  for (let next; (next = boundary.exec(input));) {
+    if (next[2] !== environment || isEscapedDelimiter(input, next.index)) continue;
+    depth += next[1] === "begin" ? 1 : -1;
+    if (!depth) return { tex: input.slice(index, boundary.lastIndex), displayMode: true, end: boundary.lastIndex };
+  }
+  return undefined;
 }
 
 function inlineDollarMath(input: string, index: number): MathMatch | undefined {

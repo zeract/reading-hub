@@ -21,6 +21,8 @@ export interface MathJaxDocumentExpression {
   tex: string;
   displayMode: boolean;
   macros: Record<string, MathMacroDefinition>;
+  /** The reader alone decides whether a missing command was an operator. */
+  recoverOperator?: (name: string) => string | undefined;
 }
 
 // The component package exports a process-wide runtime, even when callers
@@ -57,12 +59,17 @@ export class ScientificMathRenderer {
   }
 
   render(tex: string, displayMode: boolean, macros: Record<string, MathMacroDefinition>): string | undefined {
+    return this.renderExpression({ tex, displayMode, macros });
+  }
+
+  renderExpression({ tex, displayMode, macros, recoverOperator }: MathJaxDocumentExpression): string | undefined {
     if (!this.runtime || !tex.trim()) return undefined;
     try {
       this.runtime.tex2mml("\\begingroupSandbox");
       this.runtime.texReset();
       const node = this.runtime.tex2svg(this.withMacroPrelude(tex, macros), { display: displayMode });
-      return this.serializeRenderedNode(node);
+      const result = this.serializeRenderedNode(node, recoverOperator);
+      return typeof result === "object" ? this.render(result.retry, displayMode, macros) : result;
     } catch {
       return undefined;
     }
@@ -78,7 +85,8 @@ export class ScientificMathRenderer {
     tex: string,
     displayMode: boolean,
     macros: Record<string, MathMacroDefinition>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    recoverOperator?: MathJaxDocumentExpression["recoverOperator"]
   ): Promise<string | undefined> {
     const convert = async () => {
       throwIfAborted(signal);
@@ -90,7 +98,7 @@ export class ScientificMathRenderer {
           display: displayMode
         });
         throwIfAborted(signal);
-        return this.serializeRenderedNode(node);
+        return this.serializeRenderedNode(node, recoverOperator);
       } catch {
         throwIfAborted(signal);
         return undefined;
@@ -98,7 +106,10 @@ export class ScientificMathRenderer {
     };
     const pending = conversionQueue.then(convert);
     conversionQueue = pending.then(() => undefined, () => undefined);
-    return pending;
+    const result = await pending;
+    // Retry once, outside the active queue slot, with fresh label and macro
+    // state. The strict second pass cannot trigger another recovery.
+    return typeof result === "object" ? this.renderAsync(result.retry, displayMode, macros, signal) : result;
   }
 
   /**
@@ -117,7 +128,7 @@ export class ScientificMathRenderer {
         rendered.push("");
         continue;
       }
-      const html = await this.renderAsync(expression.tex, expression.displayMode, expression.macros, signal);
+      const html = await this.renderAsync(expression.tex, expression.displayMode, expression.macros, signal, expression.recoverOperator);
       rendered.push(html);
     }
     return rendered;
@@ -130,13 +141,15 @@ export class ScientificMathRenderer {
     return `${prelude}${tex}`;
   }
 
-  private serializeRenderedNode(node: unknown): string | undefined {
+  private serializeRenderedNode(node: unknown, recoverOperator?: MathJaxDocumentExpression["recoverOperator"]) {
     if (!this.runtime) return undefined;
     // MathJax annotates its SVG with source TeX and, on failure, with error
     // nodes. `sanitizeMathJaxSvg()` validates those signals *before* removing
     // data attributes, so an unknown command can never become a visually
     // plausible red SVG in Reader View.
-    return sanitizeMathJaxSvg(this.runtime.startup.adaptor.outerHTML(node));
+    let retry: string | undefined;
+    const html = sanitizeMathJaxSvg(this.runtime.startup.adaptor.outerHTML(node), name => { retry = recoverOperator?.(name); });
+    return retry ? { retry } : html;
   }
 
   private async start(): Promise<void> {
@@ -211,7 +224,7 @@ const SAFE_MATHJAX_REFERENCE = /^#MJX-[A-Za-z0-9_.:-]+$/;
 const SAFE_MATHJAX_BREAK_SIZE = /^(?:[1-9]|[1-5]\d|6[0-4])$/;
 
 /** Exported for deterministic SVG-safety regression tests. */
-export function sanitizeMathJaxSvg(rawHtml: string): string | undefined {
+export function sanitizeMathJaxSvg(rawHtml: string, onUndefinedCommand?: (name: string) => void): string | undefined {
   const $ = load(rawHtml, { xmlMode: true }, false);
   const root = $.root();
   const container = root.children("mjx-container");
@@ -267,7 +280,12 @@ export function sanitizeMathJaxSvg(rawHtml: string): string | undefined {
   // attributes. MathJax 4 reports ordinary parse failures through merror
   // nodes, while older/default `noundefined` output can be a red mtext glyph
   // carrying only the original unknown control word in `data-latex`.
-  if (hasMathJaxSvgRenderFailure($, container)) return undefined;
+  if (hasMathJaxSvgRenderFailure($, container)) {
+    const errors = container.find("[data-mml-node='merror'][data-mjx-error]");
+    const name = errors.length === 1 && errors.attr("data-mjx-error")?.match(/^Undefined control sequence \\([A-Za-z]+)$/)?.[1];
+    if (name) onUndefinedCommand?.(name);
+    return undefined;
+  }
 
   // MathJax uses `<a>` for `\href`. It is not needed in Reader View, so unwrap
   // it before validating the remaining graph. This retains the glyphs but

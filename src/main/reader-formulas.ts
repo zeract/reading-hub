@@ -5,7 +5,7 @@ import {randomUUID} from "node:crypto";
 import {renderReaderKaTeX} from "./reader-katex";
 import {splitEquationRows} from "./reader-equation-rows";
 import {mergeMathMacros,katexMacros,extractMacroDeclarations,readTeXGroup,type MathMacroScope} from "./reader-math-macros";
-import {inlineDollarMathAt, normalizeTeXText} from "../shared/tex";
+import {normalizeTeXText} from "../shared/tex";
 import type {ReaderFormulaDiagnostics,ReaderRenderProfile,ReaderArticle} from "../shared/types";
 import {ScientificMathRenderer,type MathJaxDocumentExpression} from "./mathjax-renderer";
 import {publicDocumentUrl as safeUrl} from "./html-document-url";
@@ -188,7 +188,7 @@ function semanticFormulaDisplayMode(element: any, tex: string): boolean {
 }
 
 function isLiteralMathContext(element: any): boolean {
-  return element.is("code, pre") || element.parents("code, pre").length > 0;
+  return element.is("code, pre, kbd") || element.parents("code, pre, kbd").length > 0;
 }
 
 /**
@@ -369,108 +369,7 @@ export function isMathScript(element: any): boolean {
   return tag === "script" && (type.startsWith("math/tex") || type.startsWith("math/asciimath"));
 }
 
-/** Converts author-delimited TeX in static HTML into placeholders. */
-export function preserveTextMath($: ReturnType<typeof load>, root: any, formulas: FormulaDocument): void {
-  preserveMultilineTextMath($, root, formulas);
-  const visit = (node: any, insideLiteral = false): void => {
-    const tag = node.tagName?.toLowerCase();
-    const literal = insideLiteral || tag === "code" || tag === "pre";
-    for (const child of [...(node.children || [])]) {
-      if (child.type === "text" && !literal) {
-        const next = tokenizeMath(child.data || "", formulas);
-        if (next !== child.data) child.data = next;
-      } else if (child.type === "tag") {
-        visit(child, literal);
-      }
-    }
-  };
-  visit(root.get(0));
-}
-
-/**
- * Some MathJax pages put display TeX in text nodes separated by <br> or inline
- * elements. A node-by-node pass cannot see the matching \begin and \end in
- * that form, so first tokenise the smallest enclosing element as one fragment.
- */
-function preserveMultilineTextMath($: ReturnType<typeof load>, root: any, formulas: FormulaDocument): void {
-  const environment = "(?:equation\\*?|align\\*?|gather\\*?|multline\\*?|array|cases|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|smallmatrix|aligned)";
-  const blockStart = new RegExp(`(?:\\\\begin\\{${environment}\\}|\\$\\$|\\\\\\\[)`);
-  const candidates = root.find("*").toArray().filter((node: any) => {
-    const element = $(node);
-    const tag = node.tagName?.toLowerCase();
-    if (tag === "code" || tag === "pre" || !blockStart.test(element.html() || "")) return false;
-    return !element.children().toArray().some((child: any) => blockStart.test($(child).html() || ""));
-  // A display formula can sit inside several nested list/div containers. Work
-  // from the deepest live container outward, then re-check the *current* DOM
-  // before each pass. Otherwise an ancestor can re-tokenise a placeholder
-  // produced by a descendant into a second fake equation such as
-  // `[[READING_HUB_MATH_0]]`, leaving a circular placeholder leak.
-  }).sort((left: any, right: any) => nodeDepth(right) - nodeDepth(left));
-  for (const node of candidates) {
-    if (!isNodeWithinRoot(root, node)) continue;
-    const element = $(node);
-    const html = element.html() || "";
-    if (!blockStart.test(html)) continue;
-    let tokenised = html.replace(/\$\$([\s\S]*?)\$\$/g, (_all, body) => addMath(formulas, htmlToTeXText(body), true));
-    tokenised = tokenised.replace(/\\\[([\s\S]*?)\\\]/g, (_all, body) => addMath(formulas, htmlToTeXText(body), true));
-    tokenised = tokenised.replace(new RegExp(`\\\\begin\\{(${environment})\\}([\\s\\S]*?)\\\\end\\{\\1\\}`, "g"), (_all, name, body) => {
-      const tex = normaliseDisplayEnvironment(name, htmlToTeXText(body));
-      return addMath(formulas, tex, true);
-    });
-    if (tokenised !== html) element.html(tokenised);
-  }
-}
-
-function htmlToTeXText(value: string): string {
-  const $ = load(`<div id="reader-math-fragment">${value.replace(/<br\s*\/?\s*>/gi, "\n")}</div>`);
-  return $("#reader-math-fragment").text().replace(/\u00a0/g, " ");
-}
-
-function tokenizeMath(value: string, formulas: FormulaDocument): string {
-  // Consume outer author delimiters first. A display formula may contain a
-  // nested valid-looking environment; parsing that inner fragment first
-  // produces a placeholder inside another placeholder and leaves one token
-  // unrendered after the single render pass.
-  let result = value.replace(/\\\[([\s\S]*?)\\\]/g, (_all, tex) => addMath(formulas, tex, true));
-  result = result.replace(/\$\$([\s\S]*?)\$\$/g, (_all, tex) => addMath(formulas, tex, true));
-  result = result.replace(/\\begin\{(equation\*?|align\*?|gather\*?|multline\*?)\}([\s\S]*?)\\end\{\1\}/g, (_all, environment, body) => {
-    const tex = normaliseDisplayEnvironment(environment, body);
-    return addMath(formulas, tex, true);
-  });
-  result = result.replace(/\\\(([^]*?)\\\)/g, (_all, tex) => addMath(formulas, tex, false));
-  return tokenizeInlineDollarMath(result, formulas);
-}
-
-function normaliseDisplayEnvironment(environment: string, body: string): string {
-  const content = body.trim();
-  // Preserve authored multi-row environments in FormulaDocument. Rewriting
-  // `align` to `aligned` looks visually similar for simple equations but
-  // irreversibly discards per-row tag/label semantics before the scientific
-  // renderer has a chance to interpret them.
-  if (environment.startsWith("align") || environment.startsWith("gather") || environment.startsWith("multline")) {
-    return `\\begin{${environment}}${content}\\end{${environment}}`;
-  }
-  return content;
-}
-
-function tokenizeInlineDollarMath(value: string, formulas: FormulaDocument): string {
-  let output = "";
-  for (let index = 0; index < value.length;) {
-    const match = inlineDollarMathAt(value, index);
-    if (!match) {
-      output += value[index];
-      index += 1;
-      continue;
-    }
-    output += addMath(formulas, match.tex, false);
-    index = match.end;
-  }
-  return output;
-}
-
-function addMath(formulas: FormulaDocument, tex: string, displayMode: boolean): string {
-  return formulas.add(tex, displayMode, "text");
-}
+export { preserveTextMath } from "./reader-text-math";
 
 /**
  * Formula extraction uses private text markers while Cheerio is still
@@ -803,7 +702,9 @@ function tryRenderTeX(
     // control word and it is used as a zero-argument function call. Mapping
     // it to `\\operatorname` preserves the mathematical operator semantics
     // without guessing argument macros or hard-coding a provider name.
-    const recovered = recoverUndefinedOperatorFunction(tex, error, macros);
+    const message = error instanceof Error ? error.message : String(error || "");
+    const name = message.match(/Undefined control sequence:\s*\\([A-Za-z]+)(?![A-Za-z])/i)?.[1];
+    const recovered = recoverUndefinedOperatorFunction(tex, name, macros);
     if (!recovered) return undefined;
     try {
       html = renderReaderKaTeX(recovered, katexOptions);
@@ -814,29 +715,28 @@ function tryRenderTeX(
   return record.displayMode ? wrapDisplayEquation(html, metadata?.tag, "katex") : html;
 }
 
-function recoverUndefinedOperatorFunction(tex: string, error: unknown, macros: MathMacroScope): string | undefined {
-  const message = error instanceof Error ? error.message : String(error || "");
-  const match = message.match(/Undefined control sequence:\s*\\([A-Za-z]+)(?![A-Za-z])/i);
-  const name = match?.[1];
+function recoverUndefinedOperatorFunction(tex: string, name: string | undefined, macros: MathMacroScope): string | undefined {
   if (!name || macros.has(name)) return undefined;
   // Only recover a command that is visibly used as a zero-arity operator;
   // parameters, delimiters, and arbitrary unknown TeX continue to the local
   // MathJax path (or the explicit safe TeX fallback) instead of being guessed.
-  const invocation = new RegExp(`\\\\${escapeRegExp(name)}(?![A-Za-z])\\s*(?=(?:\\\\left\\s*)?\\()`, "g");
-  let replacements = 0;
-  const recovered = tex.replace(invocation, () => {
-    replacements += 1;
-    return `\\operatorname{${name}}`;
-  });
-  return replacements ? recovered : undefined;
+  // Consume TeX row breaks as pairs. In `\\Var(x)` the second slash
+  // belongs to the break and the next row starts with ordinary letters.
+  const invocation = /\\\\|\\([A-Za-z]+)\s*(?=(?:\\left\s*)?\()/g;
+  const lastClose = tex.lastIndexOf(")");
+  const recovered = tex.replace(invocation, (token, word, offset) =>
+    word === name && offset < lastClose ? `\\operatorname{${name}}` : token);
+  return recovered === tex ? undefined : recovered;
 }
 
 function scientificFormulaRequest(item: PreparedFormula, equations: EquationIndex): MathJaxDocumentExpression {
   const metadata = equations.byToken.get(item.record.token);
+  const tex = normalizeTeXText(prepareEquationTeX(item.record.tex, equations.labels, { preserveNativeTags: metadata?.nativeTags === true }));
   return {
-    tex: normalizeTeXText(prepareEquationTeX(item.record.tex, equations.labels, { preserveNativeTags: metadata?.nativeTags === true })),
+    tex,
     displayMode: item.record.displayMode,
-    macros: Object.fromEntries(item.macros)
+    macros: Object.fromEntries(item.macros),
+    recoverOperator: name => recoverUndefinedOperatorFunction(tex, name, item.macros)
   };
 }
 
@@ -847,7 +747,9 @@ function renderScientificFormula(
 ): string | undefined {
   if (!item.record.tex.trim()) return "";
   const request = scientificFormulaRequest(item, equations);
-  const html = scientificMath.render(request.tex, request.displayMode, request.macros);
+  const html = typeof scientificMath.renderExpression === "function"
+    ? scientificMath.renderExpression(request)
+    : scientificMath.render(request.tex, request.displayMode, request.macros);
   return html === undefined ? undefined : wrapScientificFormula(item, equations, html);
 }
 

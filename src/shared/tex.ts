@@ -13,19 +13,26 @@ export type InlineDollarMath = { tex: string; end: number };
  * ordinary text because it has no closing delimiter.
  */
 export function inlineDollarMathAt(input: string, index: number): InlineDollarMath | undefined {
-  if (input[index] !== "$" || isEscapedDollarDelimiter(input, index) || input[index + 1] === "$") return undefined;
+  if (input[index] !== "$" || isEscapedDelimiter(input, index) || input[index + 1] === "$") return undefined;
   for (let cursor = index + 1; cursor < input.length; cursor += 1) {
-    if (input[cursor] !== "$" || isEscapedDollarDelimiter(input, cursor)) continue;
+    if (input[cursor] === "\n" || input[cursor] === "\r") return undefined;
+    if (input[cursor] !== "$") continue;
+    if (isEscapedDelimiter(input, cursor)) {
+      // An escaped display pair cannot close an earlier price or inline
+      // opener. A lone escaped dollar followed by a closing $ remains valid.
+      if (input[cursor+1] === "$" && input.includes("\\$$", cursor+2)) return undefined;
+      continue;
+    }
     if (/[0-9]/.test(input[cursor + 1] || "")) return undefined;
     if (/\s/.test(input[cursor - 1]) && input[cursor + 1] && !/[\s.,;:!?)\]}%。，；：！？）》】'"’”\-]/u.test(input[cursor + 1])) return undefined;
     const tex = input.slice(index + 1, cursor).trim();
-    if (!tex || /[\r\n]/.test(tex)) return undefined;
+    if (!tex) return undefined;
     return { tex, end: cursor + 1 };
   }
   return undefined;
 }
 
-export function isEscapedDollarDelimiter(input: string, index: number): boolean {
+export function isEscapedDelimiter(input: string, index: number): boolean {
   let slashes = 0;
   for (let cursor = index - 1; cursor >= 0 && input[cursor] === "\\"; cursor -= 1) slashes += 1;
   return slashes % 2 === 1;
