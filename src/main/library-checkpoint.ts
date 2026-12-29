@@ -10,6 +10,8 @@ export type LibrarySnapshot = {
   databasePath: string;
   files: Array<{ path: string; stamp: string }>;
   lastFullCheckAt?: number;
+  /** Only the initial read-only preview can request one replacement scan. */
+  allowStatusRecheck?: true;
   requiresResolution?: boolean;
 };
 const fileSuffixes = ["", "-wal", "-journal"];
@@ -43,15 +45,15 @@ function withoutStatusTime(stamp: string): string {
   return stamp.slice(0, stamp.lastIndexOf("/"));
 }
 
-/** Only an otherwise identical main file may stay readable while the fast
- * admission is revoked. The candidate carries no permission to write. */
+/** A status-only change may keep the preview readable. A replacement
+ * snapshot never inherits a cached check or another recheck opportunity. */
 export function checkPreviewSnapshot(snapshot: LibrarySnapshot): LibrarySnapshot | undefined {
   let candidate: LibrarySnapshot | undefined;
   for (const [index, file] of snapshot.files.entries()) {
     const stamp = fileStamp(file.path);
     if (stamp === file.stamp) continue;
     // Continue checking all sidecars and historical candidates on a match.
-    if (index !== 0 || !snapshot.lastFullCheckAt || !stamp || !file.stamp ||
+    if (index !== 0 || !snapshot.allowStatusRecheck || !stamp || !file.stamp ||
         withoutStatusTime(stamp) !== withoutStatusTime(file.stamp)) {
       throw new StorageFailure("changed");
     }

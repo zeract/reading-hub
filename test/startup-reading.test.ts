@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Sqlite from "better-sqlite3";
@@ -135,6 +135,19 @@ it("opens saved rows, original, images and old rewrite without a single startup 
   expect(sender.send).toHaveBeenCalledWith(ch.entry.changed, expect.any(Number));
   await invoke(ch.rewrite.get, entry.id);
   expect(state()).toMatchObject({ backups: 1 });
+});
+
+it("holds a read mark through a status-only change during full startup validation", async () => {
+  const { services, invoke, release, state, file, entry } = await fixture();
+  const initial = state();
+  expect(initial).toMatchObject({ is_read: 0 });
+  const read = invoke(ch.entry.markRead, entry.id, true);
+  chmodSync(file, (statSync(file).mode & 0o777) ^ 0o040);
+  expect(state()).toEqual(initial);
+  release();
+  await Promise.all([services.ready, read]);
+  expect(state()).toMatchObject({ is_read: 1 });
+  expect((await invoke(ch.entry.counts)).unread).toBe(1);
 });
 
 it("blocks writes, startup work and network after a failed real foreign key check, including on restart", async () => {

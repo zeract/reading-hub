@@ -440,6 +440,38 @@ it.each(["unchanged", "before preview", "after preview"])("rechecks only a statu
   expectStoredVisit(file, 102);
 });
 
+it.each(["unchanged", "ctime", "another commit"])("checks an existing WAL at full startup handoff (%s)", async fault => {
+  const root = mkdtempSync(path.join(directory, "full-handoff-"));
+  const file = path.join(root, "reading-hub.sqlite");
+  new ReadingDatabase(file).close();
+  const external = new Sqlite(file);
+  try {
+    external.exec("UPDATE library_state SET last_visit_at=101 WHERE id=1");
+    expect(statSync(file + "-wal").size).toBeGreaterThan(0);
+    const location = await prepareStartupLibrary({ canonicalDirectory: root, legacyDirectories: [] },
+      new StorageWorkerClient(undefined, startupWorkerFile));
+    if (location.kind !== "preview") throw new Error("Expected a library preview");
+    expect(location.snapshot.lastFullCheckAt).toBeUndefined();
+    const checked = await location.verified;
+    const reader = new StorageWorkerClient(file, workerFile, location.snapshot);
+    try {
+      await reader.openPreview();
+      if (fault !== "unchanged") changeStatusTimeOnly(file);
+      if (fault === "another commit") {
+        external.exec("UPDATE library_state SET last_visit_at=99 WHERE id=1");
+        await expect(reader.enableWrites()).rejects.toMatchObject({ kind: "changed" });
+        await expect(reader.database("beginLibrarySession", 102)).rejects.toThrow("本地存储");
+      } else {
+        const rechecked = await reader.enableWrites();
+        if (fault === "unchanged") expect(rechecked).toBeUndefined();
+        else expect(rechecked).toBeGreaterThanOrEqual(checked);
+        expect(await reader.database("beginLibrarySession", 102)).toBe(101);
+      }
+    } finally { await reader.close(); }
+  } finally { external.close(); }
+  expectStoredVisit(file, fault === "another commit" ? 99 : 102);
+});
+
 it("refuses writes when a fresh handoff scan uncovers a foreign key violation", async () => {
   const { file, reader } = await fastPreviewWithVisit(true);
   try {

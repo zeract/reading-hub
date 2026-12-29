@@ -123,7 +123,7 @@ export function libraryFiles(options: DataLocationResolverOptions): string[] {
  * preparation. This worker keeps its reader open until both checks finish.
  * Never re-run discovery, repair or migration after exposing a preview. */
 export async function openStartupPreview(options: DataLocationResolverOptions, snapshot = snapshotLibrary(libraryFiles(options))) {
-  return inspectPreview({ ...snapshot, lastFullCheckAt: consumeCleanCheck(snapshot) });
+  return inspectPreview({ ...snapshot, lastFullCheckAt: consumeCleanCheck(snapshot), allowStatusRecheck: true });
 }
 
 /** No clean-token consumption, creation, migration or repair on revalidation. */

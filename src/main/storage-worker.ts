@@ -127,7 +127,9 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
         value = inspection?.snapshot;
       } else if (request.method === "recheckPreview") {
         const [candidate] = request.args as [LibrarySnapshot];
-        if (workerData.databasePath || inspection || candidate.lastFullCheckAt !== undefined) throw new Error();
+        if (workerData.databasePath || inspection || candidate.lastFullCheckAt !== undefined || candidate.allowStatusRecheck) {
+          throw new Error();
+        }
         inspection = await inspectPreview(candidate);
         if (!inspection) throw new StorageFailure("changed");
         inspection.verify();
@@ -144,7 +146,7 @@ parentPort!.on("message", (request: { id: number; method: string; args: unknown[
         const candidate = await enableWrites(preview);
         if (candidate) {
           // Bind the only remaining handoff to the exact files seen here.
-          // The candidate has no fast-check evidence, so any further drift fails.
+          // Any further drift fails, even if only the status time changes.
           preview = candidate;
           pendingRecheck = candidate.files[0].stamp;
           value = candidate;
