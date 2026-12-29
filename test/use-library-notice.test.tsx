@@ -17,6 +17,31 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
+// 07ce685, 739fb1b, b6d0578. Ownership changes independently of the displayed message.
+it("cannot revive a superseded notice in any completion order", async () => {
+  for (let bits = 0; bits < 8; bits++) for (const dismissed of [true, false]) {
+    await act(async () => notices.show("same", entry));
+    const old = notices.notice!.id;
+    const expired = [notices.capture(), notices.begin(), notices.capture()];
+    const current = notices.begin();
+    const late = () => {
+      notices.updateIfCurrent(old, { message: "obsolete" });
+      expired.forEach(publish => publish("obsolete", entry));
+      current("obsolete", entry);
+    };
+    await act(async () => {
+      expired.forEach((publish, i) => { if (bits & (1 << i)) publish("obsolete"); });
+      current("same", entry);
+      if (dismissed) notices.show(undefined);
+      late();
+    });
+    await act(async () => late());
+    expect(notices.notice?.message).toBe(dismissed ? undefined : "same");
+    expect(notices.notice?.undoEntry).toBe(dismissed ? undefined : entry);
+    expect(notices.notice?.id).not.toBe(old);
+  }
+});
+
 it("retains undo through a failure without depending on message wording", async () => {
   await act(async () => notices.show("Any deletion message", entry));
   const id = notices.notice!.id;

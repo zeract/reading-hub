@@ -17,13 +17,14 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 async function render(item = source) { await act(async () => root.render(<SourceIcon source={item} />)); }
 
-it("restores the source initial after decoding fails without requesting the same icon again", async () => {
-  await render();
+// c304fb1
+it.each([["Fixture", "F"], ["  科学", "科"], ["👩‍💻 Blog", "👩‍💻"], ["", "?"]])("restores the initial of %s after decoding fails without requesting the same icon again", async (title, initial) => {
+  await render({ ...source, title });
   const image = container.querySelector("img")!;
   expect(image.src).toBe(icon);
   await act(async () => image.dispatchEvent(new Event("error")));
   expect(container.querySelector("img")).toBeNull();
-  expect(container.querySelector(".source-icon-initial")?.textContent).toBe("F");
+  expect(container.querySelector(".source-icon-initial")?.textContent).toBe(initial);
   expect(container.querySelector(".source-icon--favicon")).toBeNull();
   await render({ ...source, title: "Renamed" });
   expect(load).toHaveBeenCalledTimes(1);

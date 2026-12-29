@@ -1,5 +1,6 @@
 import {throwIfAborted} from "./cancellation";
-import {load} from "cheerio";
+import { load } from "cheerio";
+import type { Element } from "domhandler";
 import {randomUUID} from "node:crypto";
 import {renderReaderKaTeX} from "./reader-katex";
 import {splitEquationRows} from "./reader-equation-rows";
@@ -59,12 +60,10 @@ export class FormulaDocument {
     return `<span data-reader-formula-document="${this.tokenNamespace}" data-reader-formula-anchor="${record.id}"></span>`;
   }
 
-  anchorSelector(id: number): string {
-    return `[data-reader-formula-document="${this.tokenNamespace}"][data-reader-formula-anchor="${id}"]`;
-  }
-
-  allAnchorsSelector(): string {
-    return `[data-reader-formula-document="${this.tokenNamespace}"][data-reader-formula-anchor]`;
+  anchorRecord(node: Element): FormulaRecord | undefined {
+    const id = node.attribs["data-reader-formula-anchor"];
+    const record = this.get(Number(id));
+    if (record && id === String(record.id) && node.attribs["data-reader-formula-document"] === this.tokenNamespace) return record;
   }
 
   diagnostics(
@@ -520,6 +519,7 @@ type EquationMetadata = {
 type EquationIndex = { labels: Map<string, string>; byToken: Map<string, EquationMetadata> };
 type PreparedFormula = {
   record: FormulaRecord;
+  anchors: Element[];
   macros: MathMacroScope;
 };
 type FormulaRenderPlan = {
@@ -534,7 +534,20 @@ function createFormulaRenderPlan(
   globalMathMacros: MathMacroScope
 ): FormulaRenderPlan {
   const activeMacros: MathMacroScope = new Map(globalMathMacros);
-  const prepared = formulaRecordsInDocumentOrder($, root, formulas).map((record): PreparedFormula => {
+  // Carrier extraction order differs from authored order. A Map keeps the
+  // first position of each record and all its occurrences in this DOM only.
+  // Index before inserting any potentially large KaTeX or MathJax subtrees.
+  const positions = new Map<FormulaRecord, Element[]>();
+  root.find("[data-reader-formula-anchor]").each((_: number, node: Element) => {
+    const record = formulas.anchorRecord(node);
+    if (!record) { $(node).remove(); return; }
+    const anchors = positions.get(record);
+    if (anchors) anchors.push(node);
+    else positions.set(record, [node]);
+  });
+  // Missing markers must count as drops without moving earlier macro definitions.
+  for (const record of formulas.records) if (!positions.has(record)) positions.set(record, []);
+  const prepared = Array.from(positions, ([record, anchors]): PreparedFormula => {
     // MathJax's package loader directives are not mathematical content. The
     // local SVG renderer loads its supported extensions explicitly, while
     // KaTeX needs the directive removed before its safe path runs.
@@ -544,7 +557,7 @@ function createFormulaRenderPlan(
     // article, and an unrelated page script must not enter this scope.
     mergeMathMacros(activeMacros, declaration.macros);
     return {
-      record: { ...record, tex: declaration.tex },
+      anchors, record: { ...record, tex: declaration.tex },
       macros: new Map(activeMacros)
     };
   });
@@ -552,34 +565,6 @@ function createFormulaRenderPlan(
     formulas: prepared,
     equations: collectEquationMetadata(prepared.map((item) => item.record))
   };
-}
-
-/**
- * Formula carriers are extracted by semantic type for safety (data-tex,
- * source script, rendered MathJax, then plaintext), which is not necessarily
- * their authored order. The generated anchors are the canonical final DOM
- * order. Build macro snapshots and equation labels from that order so a
- * declaration in an earlier script can affect a later semantic carrier, but
- * never retroactively alter an earlier equation.
- */
-function formulaRecordsInDocumentOrder($: ReturnType<typeof load>, root: any, formulas: FormulaDocument): FormulaRecord[] {
-  const ordered: FormulaRecord[] = [];
-  const seen = new Set<number>();
-  root.find(formulas.allAnchorsSelector()).each((_index: number, node: any) => {
-    const id = Number.parseInt($(node).attr("data-reader-formula-anchor") || "", 10);
-    const record = Number.isSafeInteger(id) ? formulas.get(id) : undefined;
-    if (record && !seen.has(record.id)) {
-      ordered.push(record);
-      seen.add(record.id);
-    }
-  });
-  // Malformed or missing anchors are handled as integrity drops in
-  // installFormulaOutput. Keep them at the tail only so they cannot change the
-  // macro scope of any formula that is still visible in the document.
-  for (const record of formulas.records) {
-    if (!seen.has(record.id)) ordered.push(record);
-  }
-  return ordered;
 }
 
 export function renderMath(
@@ -591,9 +576,15 @@ export function renderMath(
   formulaRenderPolicy: FormulaRenderPolicy
 ): SanitizedContent {
   const plan = createFormulaRenderPlan($, root, formulas, globalMathMacros);
-  const output = formulaRenderPolicy === "scientific-document"
-    ? renderScientificFormulaDocumentSynchronously(plan, scientificMath)
-    : renderStandardFormulaDocumentSynchronously(plan, scientificMath);
+  // Synchronous fixtures cannot load MathJax packages. Keep their KaTeX
+  // compatibility path, including for documents with scoped declarations.
+  const output = new Map<number, string | undefined>();
+  for (const item of plan.formulas) {
+    const html = formulaRenderPolicy === "scientific-document" && scientificMath?.isReady()
+      ? renderScientificFormula(item, plan.equations, scientificMath)
+      : renderFormula(item, plan.equations, scientificMath, "sync");
+    output.set(item.record.id, html);
+  }
   return installFormulaOutput($, root, formulas, plan, output, formulaRenderPolicy);
 }
 
@@ -619,17 +610,6 @@ export async function renderMathAsync(
   return installFormulaOutput($, root, formulas, plan, output, formulaRenderPolicy);
 }
 
-function renderStandardFormulaDocumentSynchronously(
-  plan: FormulaRenderPlan,
-  scientificMath: ScientificMathRenderer | undefined
-): Map<number, string | undefined> {
-  const output = new Map<number, string | undefined>();
-  for (const item of plan.formulas) {
-    output.set(item.record.id, renderFormula(item, plan.equations, scientificMath, "sync"));
-  }
-  return output;
-}
-
 async function renderStandardFormulaDocumentAsynchronously(
   plan: FormulaRenderPlan,
   scientificMath: ScientificMathRenderer | undefined,
@@ -651,28 +631,6 @@ async function renderStandardFormulaDocumentAsynchronously(
  * one malformed/unsupported expression can safely fall back without discarding
  * every valid expression. Unavailable runtimes still reject the whole group.
  */
-function renderScientificFormulaDocumentSynchronously(
-  plan: FormulaRenderPlan,
-  scientificMath: ScientificMathRenderer | undefined
-): Map<number, string | undefined> {
-  // `extractReaderArticle()` is the deterministic synchronous test/helper
-  // API. It cannot start MathJax's asynchronous module loader, so retain the
-  // safe KaTeX compatibility path here. User-visible reads always use the
-  // async path below, which starts MathJax before a scientific document is
-  // rendered and never mixes the two renderers.
-  if (!scientificMath?.isReady()) return renderStandardFormulaDocumentSynchronously(plan, undefined);
-  const output = new Map<number, string | undefined>();
-  for (const item of plan.formulas) {
-    if (!item.record.tex.trim()) {
-      output.set(item.record.id, "");
-      continue;
-    }
-    const rendered = renderScientificFormula(item, plan.equations, scientificMath);
-    output.set(item.record.id, rendered);
-  }
-  return output;
-}
-
 async function renderScientificFormulaDocumentAsynchronously(
   plan: FormulaRenderPlan,
   scientificMath: ScientificMathRenderer | undefined,
@@ -708,8 +666,8 @@ function renderFormula(item:PreparedFormula, equations:EquationIndex, renderer:S
   const primary=tryRenderTeX(item.record,equations.labels,metadata,item.macros);
   if (primary!==undefined || !renderer?.isReady()) return primary;
   return mode==="async"
-    ? tryRenderScientificMathAsync(renderer,item.record,equations.labels,metadata,item.macros)
-    : tryRenderScientificMath(renderer,item.record,equations.labels,metadata,item.macros);
+    ? renderScientificFormulaAsync(item, equations, renderer)
+    : renderScientificFormula(item, equations, renderer);
 }
 
 function installFormulaOutput(
@@ -738,12 +696,12 @@ function installFormulaOutput(
   }
 
   for (const item of plan.formulas) {
-    const anchors = root.find(formulas.anchorSelector(item.record.id)).toArray();
+    const { anchors } = item;
     // Formula tokens are an internal integrity boundary, not an instruction
     // supplied by remote text. A record must map to exactly one generated
     // anchor; replacing multiple anchors would duplicate a formula and move
     // later labels/diagnostics out of sync.
-    if (anchors.length !== 1) {
+    if (anchors.length !== 1 || !isNodeWithinRoot(root, anchors[0])) {
       dropped.add(item.record.id);
       for (const anchor of anchors) $(anchor).remove();
       continue;
@@ -765,14 +723,6 @@ function installFormulaOutput(
     $(anchors[0]).replaceWith(markup);
   }
 
-  // Unknown generated-anchor markup cannot be source content. Remove it and
-  // expose any matching record as dropped so the local audit reports the
-  // integrity mismatch instead of silently duplicating output.
-  root.find("[data-reader-formula-anchor]").each((_index: number, node: any) => {
-    const id = Number.parseInt($(node).attr("data-reader-formula-anchor") || "", 10);
-    if (Number.isSafeInteger(id)) dropped.add(id);
-    $(node).remove();
-  });
   return {
     html: root.html() || "",
     formulaDiagnostics: formulas.diagnostics(rendered, fallback, dropped, formulaRenderPolicy),
@@ -879,32 +829,6 @@ function recoverUndefinedOperatorFunction(tex: string, error: unknown, macros: M
     return `\\operatorname{${name}}`;
   });
   return replacements ? recovered : undefined;
-}
-
-function tryRenderScientificMath(
-  scientificMath: ScientificMathRenderer | undefined,
-  record: FormulaRecord,
-  labels: Map<string, string>,
-  metadata: EquationMetadata | undefined,
-  macros: MathMacroScope
-): string | undefined {
-  if (!scientificMath) return undefined;
-  const item: PreparedFormula = { record, macros };
-  const equations: EquationIndex = { labels, byToken: new Map([[record.token, metadata || { nativeTags: false }]]) };
-  return renderScientificFormula(item, equations, scientificMath);
-}
-
-async function tryRenderScientificMathAsync(
-  scientificMath: ScientificMathRenderer | undefined,
-  record: FormulaRecord,
-  labels: Map<string, string>,
-  metadata: EquationMetadata | undefined,
-  macros: MathMacroScope
-): Promise<string | undefined> {
-  if (!scientificMath) return undefined;
-  const item: PreparedFormula = { record, macros };
-  const equations: EquationIndex = { labels, byToken: new Map([[record.token, metadata || { nativeTags: false }]]) };
-  return renderScientificFormulaAsync(item, equations, scientificMath);
 }
 
 function scientificFormulaRequest(item: PreparedFormula, equations: EquationIndex): MathJaxDocumentExpression {

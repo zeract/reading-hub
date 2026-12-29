@@ -116,14 +116,19 @@ describe("academic search results", () => {
     expect(container.querySelector(".academic-results")?.textContent).toContain("Second Author");
   });
 
-  it("does not surface an obsolete failure after the replacement succeeds", async () => {
-    let reject!: (reason: Error) => void;
-    search.mockImplementationOnce(() => new Promise<SubscriptionDraft[]>((_resolve, fail) => { reject = fail; }));
+  // 2c3b13f — late terminal states cannot replace the newer result.
+  it.each(["empty", "results", "failure"])("ignores obsolete %s after the replacement succeeds", async (outcome) => {
+    const old = Promise.withResolvers<SubscriptionDraft[]>();
+    search.mockReturnValueOnce(old.promise).mockResolvedValueOnce([{ ...author, title: "Current" }]);
     await typeQuery("First"); await submit();
     await typeQuery("Second"); await submit();
-    await act(async () => reject(new Error("Obsolete failure")));
+    await act(async () => {
+      if (outcome === "failure") old.reject(new Error("Obsolete failure"));
+      else old.resolve(outcome === "results" ? [author] : []);
+    });
     expect(container.querySelector(".error")).toBeNull();
-    expect(container.querySelector(".academic-results")).not.toBeNull();
+    expect(container.querySelector(".academic-results")?.textContent).toContain("Current");
+    expect(container.textContent).not.toContain(author.title);
   });
 
   it("starts only one search before React commits the busy state", async () => {

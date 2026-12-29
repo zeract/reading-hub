@@ -70,15 +70,16 @@ describe("AI provider discovery lifetime", () => {
     await askQuestion("Pending draft"); expect(start).toHaveBeenCalledTimes(1);
   });
 
-  it("does not let a closed discovery change the reader's preferred provider", async () => {
-    await select("openai"); await click("关闭 AI 学习助手");
+  // 4785504 — all provider choices against stale discovery with an unrelated sole option.
+  it.each(providers)("ignores a closed discovery after choosing $id", async ({ id }) => {
+    await select(id); await click("关闭 AI 学习助手");
     await click("打开 AI 学习");
     expect(pending).toHaveLength(1);
     await click("关闭 AI 学习助手");
-    await act(async () => pending[0].resolve([providers[0]]));
+    await act(async () => pending[0].resolve([providers.find(p => p.id !== id)!]));
     list.mockResolvedValue(providers);
     await click("打开 AI 学习");
-    expect(selected()).toBe("openai");
+    expect(selected()).toBe(id);
   });
 
   it("shows loading until discovery completes without presenting a configuration error", async () => {
@@ -112,20 +113,23 @@ async function askQuestion(text: string) {
 }
 const answerLabels = () => [...container.querySelectorAll(".ai-message.assistant > strong")].map((element) => element.textContent);
 
-it("keeps each completed answer attributed to the provider that received its question", async () => {
+// 8b3b806 — every ordered pair of distinct providers, followed by the unused third.
+const pairs = providers.flatMap(a => providers.filter(b => b.id !== a.id).map(b => [a.id, b.id] as const));
+it.each(pairs)("preserves historical attribution while switching from %s to %s", async (a, b) => {
   list.mockResolvedValue(providers);
+  await select(a);
   const first = await askQuestion("First question");
-  await act(async () => receive({ requestId: first, type: "complete", answer: { provider: "codex-cli", model: "fixture", text: "First answer" } }));
-  await select("openai");
-  expect(answerLabels()).toEqual(["codex-cli"]);
+  await act(async () => receive({ requestId: first, type: "complete", answer: { provider: a, model: "fixture", text: "First answer" } }));
+  await select(b);
+  expect(answerLabels()).toEqual([a]);
   const second = await askQuestion("Second question");
-  expect(start.mock.calls.map(([request]) => request.request.provider)).toEqual(["codex-cli", "openai"]);
-  expect(answerLabels()).toEqual(["codex-cli", "openai"]);
-  await act(async () => receive({ requestId: second, type: "complete", answer: { provider: "openai", model: "fixture", text: "Second answer" } }));
-  await select("deepseek");
-  expect(answerLabels()).toEqual(["codex-cli", "openai"]);
+  expect(start.mock.calls.map(([request]) => request.request.provider)).toEqual([a, b]);
+  expect(answerLabels()).toEqual([a, b]);
+  await act(async () => receive({ requestId: second, type: "complete", answer: { provider: b, model: "fixture", text: "Second answer" } }));
+  await select(providers.find(p => p.id !== a && p.id !== b)!.id);
+  expect(answerLabels()).toEqual([a, b]);
   await click("最小化 AI 学习助手"); await click("恢复 AI 学习助手");
-  expect(answerLabels()).toEqual(["codex-cli", "openai"]);
+  expect(answerLabels()).toEqual([a, b]);
   expect(start).toHaveBeenCalledTimes(2);
 });
 

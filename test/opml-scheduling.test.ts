@@ -80,14 +80,15 @@ describe("OPML imports share the background scheduler", () => {
     } finally { held.release(); await sync.close(); db.close(); }
   });
 
-  it("coalesces repeated wakes into one fresh pass after active work drains", async () => {
+  // 2ae115d
+  it.each([1, 2, 20, 100])("coalesces %i wakes into one fresh pass after active work drains", async wakes => {
     const held = barrier();
     const { db, sync } = fixture(async () => healthy);
     const run = vi.spyOn(sync, "runDue").mockImplementationOnce(async () => held.wait).mockResolvedValue(undefined);
     try {
       sync.requestDueRun();
       await tick();
-      for (let i = 0; i < 20; i++) sync.requestDueRun();
+      for (let i = 0; i < wakes; i++) sync.requestDueRun();
       await tick();
       expect(run).toHaveBeenCalledTimes(1);
       held.release(); await tick();

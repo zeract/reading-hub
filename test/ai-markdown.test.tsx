@@ -62,8 +62,9 @@ describe("AI Markdown renderer", () => {
   });
 });
 
-it("parses balanced destinations and stops automatic links before Chinese punctuation",()=>{
- const markup=renderToStaticMarkup(<AiMarkdownContent text={'参考（https://example.com/post），而不是 [链接](https://example.com/a_(b)) 和 [说明](<https://example.com/c_(d)>).'}/>);
+// 1d20dae — each full-width punctuation boundary delimits prose, never an encoded URL suffix.
+it.each(Array.from("，。！？、；）"))("stops automatic links before %s and parses balanced targets", punctuation => {
+ const markup=renderToStaticMarkup(<AiMarkdownContent text={'参考（https://example.com/post' + punctuation + '，另见 [链接](https://example.com/a_(b)) 和 [说明](<https://example.com/c_(d)>).'}/>);
  expect(markup).toContain('href="https://example.com/post"');expect(markup).toContain('href="https://example.com/a_(b)"');expect(markup).toContain('href="https://example.com/c_(d)"');
  expect(markup).not.toContain('href="https://example.com/post%');expect(markup).not.toContain('[链接]');
 });

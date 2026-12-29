@@ -38,15 +38,16 @@ beforeEach(() => {
 afterEach(() => { writer.close(); db.close(); rmSync(directory, { recursive: true }); });
 
 describe("source facet discovery snapshot", () => {
-  it("merges the remote labels with counts and categories collected while discovery was pending", async () => {
+  // f10d44c
+  it.each([1, 2, 8])("merges remote labels with current counts after %i concurrent inserts", async count => {
     save("first", [alpha]); const read = deferred<FacetCatalog>(); inspect.mockReturnValueOnce(read.promise);
     const pending = service.inspectCollectionFacets(source.id);
-    save("second", [alpha, beta]);
+    for (let i = 0; i < count; i++) save("second-" + i, [alpha, beta]);
     const revision = db.getLibraryRevision(); const entries = db.listEntries();
     read.resolve({ facets: [{ ...alpha, label: "Publisher alpha" }, { scheme: "fixture", key: "remote", label: "Remote" }] });
     await expect(pending).resolves.toEqual([
-      { ...alpha, label: "Publisher alpha", sourceId: source.id, entryCount: 2 },
-      { ...beta, sourceId: source.id, entryCount: 1 },
+      { ...alpha, label: "Publisher alpha", sourceId: source.id, entryCount: count + 1 },
+      { ...beta, sourceId: source.id, entryCount: count },
       { scheme: "fixture", key: "remote", label: "Remote", sourceId: source.id, entryCount: 0 }
     ]);
     expect(db.getLibraryRevision()).toBe(revision); expect(db.listEntries()).toEqual(entries);

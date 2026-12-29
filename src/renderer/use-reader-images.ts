@@ -5,7 +5,9 @@ import type { ReaderArticle } from "../shared/types";
 /** Each rendered document owns its image IPC requests, including its cover.
  * A new document invalidates old results immediately; effect cleanup cancels
  * only the old batch, so it cannot cancel images started by a newer render. */
-export function useReaderImages(entryId: string, article: ReaderArticle | undefined, container: RefObject<HTMLElement | null>) {
+export function useReaderImages(entryId: string, candidate: ReaderArticle | undefined, container: RefObject<HTMLElement | null>) {
+  // A selection change renders once with the previous body before its read effect runs.
+  const article = candidate?.entryId === entryId ? candidate : undefined;
   const document = useMemo(() => ({ id: crypto.randomUUID(), requests: new Map<HTMLImageElement, () => void>() }), [entryId, article]);
   const { requests } = document;
   const current = useRef(requests);

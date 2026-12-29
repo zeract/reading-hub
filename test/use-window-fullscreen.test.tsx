@@ -9,12 +9,6 @@ let container: HTMLDivElement;
 let snapshot: ReturnType<typeof vi.fn>;
 let listeners: Array<(value: boolean) => void>;
 let cleanups: Array<ReturnType<typeof vi.fn>>;
-function deferred() {
-  let resolve!: (value: boolean) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<boolean>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 function Harness() { return <output>{String(useWindowFullscreen())}</output>; }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -38,12 +32,22 @@ it("accepts the initial snapshot and then follows both event transitions", async
   await act(async () => listeners[0](true)); expect(container.textContent).toBe("true");
 });
 
-it.each([true, false])("keeps the latest event %s ahead of an older startup read", async (eventValue) => {
-  const read = deferred(); snapshot.mockReturnValue(read.promise);
-  await act(async () => root.render(<Harness />));
-  await act(async () => { listeners[0](!eventValue); listeners[0](eventValue); });
-  await act(async () => read.resolve(!eventValue));
-  expect(container.textContent).toBe(String(eventValue));
+// b80a772. Insert the stale snapshot at every position in each three-event trace.
+it("keeps all live transitions ahead of an older startup read", async () => {
+  for (let bits = 0; bits < 16; bits++) for (let insertion = 0; insertion <= 3; insertion++) {
+    const read = Promise.withResolvers<boolean>();
+    snapshot.mockReturnValueOnce(read.promise);
+    await act(async () => root.render(<Harness key={bits * 4 + insertion} />));
+    const events = [1, 2, 4].map(mask => Boolean(bits & mask));
+    for (let i = 0; i <= events.length; i++) {
+      if (i === insertion) {
+        await act(async () => read.resolve(Boolean(bits & 8)));
+        expect(container.textContent).toBe(String(events[i - 1] ?? Boolean(bits & 8)));
+      }
+      if (i < events.length) await act(async () => listeners.at(-1)!(events[i]));
+    }
+    expect(container.textContent).toBe(String(events.at(-1)));
+  }
 });
 
 it.each(["rejection", "throw"])("continues receiving events after a snapshot %s", async (failure) => {
@@ -55,7 +59,7 @@ it.each(["rejection", "throw"])("continues receiving events after a snapshot %s"
 });
 
 it("ignores snapshots and saved event callbacks from an unmounted owner", async () => {
-  const old = deferred(); snapshot.mockReturnValueOnce(old.promise);
+  const old = Promise.withResolvers<boolean>(); snapshot.mockReturnValueOnce(old.promise);
   await act(async () => root.render(<Harness />));
   await act(async () => root.render(null));
   expect(cleanups[0]).toHaveBeenCalledOnce();
@@ -66,7 +70,7 @@ it("ignores snapshots and saved event callbacks from an unmounted owner", async 
 });
 
 it("isolates the discarded subscription and read during StrictMode replay", async () => {
-  const old = deferred(); const current = deferred();
+  const old = Promise.withResolvers<boolean>(); const current = Promise.withResolvers<boolean>();
   snapshot.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
   await act(async () => root.render(<StrictMode><Harness /></StrictMode>));
   expect(listeners).toHaveLength(2); expect(cleanups[0]).toHaveBeenCalledOnce();

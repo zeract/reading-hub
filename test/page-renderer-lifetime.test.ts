@@ -89,10 +89,11 @@ describe("public rendering task lifetime", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("reserves snapshot time after slow navigation despite a stalled hydration request", async () => {
-    fixture.configure.mockImplementationOnce(() => pause(3_000));
+  // 9806ead 53cb5d0 01e1c59 5002ef9
+  it.each([2_000, 3_000, 6_000])("reserves snapshot time after %i ms setup despite stalled hydration", async setup => {
+    fixture.configure.mockImplementationOnce(() => pause(setup));
     fixture.navigate.mockImplementationOnce(async (window) => {
-      await pause(18_000);
+      await pause(21_000 - setup);
       const beforeRequest = fixture.sessions[0].webRequest.onBeforeRequest.mock.calls[0][0];
       beforeRequest({ id: 1, resourceType: "script" }, () => {});
       window.webContents.isLoading = () => true;

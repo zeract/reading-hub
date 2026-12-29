@@ -10,12 +10,13 @@ import { LocalCodexCli } from "../src/main/codex-cli";
 
 afterEach(() => vi.restoreAllMocks());
 describe("application assistant shutdown", () => {
-  it("starts child cleanup before the IPC drain and keeps SQLite alive until it finishes", async () => {
+  // d20bb16 f9b6ff7
+  it.each([1, 2, 8])("keeps SQLite alive through the IPC drain after %i shutdown requests", async count => {
     let finish!: () => void;
     const close = vi.spyOn(LocalCodexCli.prototype, "close").mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
     const services = await createApplicationServices(":memory:");
     try {
-      services.beginShutdown(); services.beginShutdown();
+      for (let i = 0; i < count; i++) services.beginShutdown();
       expect(close).toHaveBeenCalledTimes(1);
       let closed = false;
       const first = services.close().then(() => { closed = true; });

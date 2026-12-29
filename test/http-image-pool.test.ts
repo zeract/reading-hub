@@ -10,16 +10,17 @@ beforeEach(() => { network.fetch.mockReset(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("reader image admission", () => {
-  it("runs at most four different downloads while other images wait", async () => {
+  // 90080c4
+  it.each([1, 4, 5, 6, 12])("bounds active downloads during a burst of %i distinct images", async count => {
     let finish!: () => void;
     const ready = new Promise<void>((resolve) => { finish = resolve; });
     network.fetch.mockImplementation(async () => { await ready; return response(); });
     const http = client();
-    const pending = Promise.all(Array.from({ length: 6 }, (_, i) => http.getImageDataUrl(url(i), referrer)));
+    const pending = Promise.all(Array.from({ length: count }, (_, i) => http.getImageDataUrl(url(i), referrer)));
     await vi.waitFor(() => expect(network.fetch).toHaveBeenCalled());
-    try { expect(network.fetch).toHaveBeenCalledTimes(4); }
+    try { expect(network.fetch).toHaveBeenCalledTimes(Math.min(count, 4)); }
     finally { finish(); await pending; }
-    expect(network.fetch).toHaveBeenCalledTimes(6);
+    expect(network.fetch).toHaveBeenCalledTimes(count);
   });
 
   it("bounds waiting tasks, admits duplicate readers, and serves cached images while saturated", async () => {

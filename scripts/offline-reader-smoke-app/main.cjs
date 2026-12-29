@@ -10,7 +10,7 @@ const image='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABA
 const content='<h2 id="intro">离线文档</h2><p>'+('离线保存正文。 '.repeat(40))+
  '</p><p><a href="#intro">回到章节</a> <sup><a role="doc-noteref" href="#fn1">1</a></sup></p>'+
  '<table><tr><th>字段</th><td>value</td></tr></table><pre><code>const offline = true;</code></pre><p>$x^2$</p>'+
- '<img src="https://example.com/one.gif"><img src="https://example.com/two.svg"><ol><li id="fn1" role="doc-endnote">离线附注</li></ol>';
+ '<img src="https://example.com/one.gif"><img src="https://example.com/two.svg"><p>Again</p><img src="https://example.com/one.gif"><ol><li id="fn1" role="doc-endnote">离线附注</li></ol>';
 let db,library,sync,window;
 app.whenReady().then(async()=>{
  const {ReadingDatabase}=require(path.join(base,'database.js'));const {ArticleReader}=require(path.join(base,'article-reader.js'));
@@ -49,16 +49,16 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`);
   await fs.writeFile(path.join(directory,'fixture.html'),'<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'self\' data: file:; img-src \'self\' data: blob:; script-src \'self\'; connect-src \'none\'"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
   window=new BrowserWindow({show:false,width:1000,height:900,webPreferences:{preload:path.join(base,'preload.js'),contextIsolation:true,sandbox:true,nodeIntegration:false}});
   await window.loadFile(path.join(directory,'fixture.html'));
-  await until(()=>window.webContents.executeJavaScript(`(async()=>{for(const img of document.querySelectorAll('img'))img.scrollIntoView();return document.querySelectorAll('img').length===2&&[...document.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0&&i.src.startsWith('blob:'));})()`));
-  await until(()=>imageReads===2);
+  await until(()=>window.webContents.executeJavaScript(`(async()=>{for(const img of document.querySelectorAll('img'))img.scrollIntoView();return document.querySelectorAll('img').length===3&&[...document.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0&&i.src.startsWith('blob:'));})()`));
+  await until(()=>imageReads===3);
   const dom=await window.webContents.executeJavaScript(`({text:document.body.textContent,table:document.querySelectorAll('table').length,code:document.querySelector('pre code')?.textContent,math:document.querySelectorAll('.katex').length,images:[...document.querySelectorAll('img')].map(i=>({width:i.naturalWidth,url:i.src}))})`);
-  assert.ok(dom.text.includes('离线文档'));assert.equal(dom.table,1);assert.equal(dom.code,'const offline = true;');assert.equal(dom.math,1);assert.equal(dom.images.length,2);assert.equal(network,0);assert.equal(browserNetwork,0);
+  assert.ok(dom.text.includes('离线文档'));assert.equal(dom.table,1);assert.equal(dom.code,'const offline = true;');assert.equal(dom.math,1);assert.deepEqual(dom.images.map(i=>i.width),[1,10,1]);assert.equal(network,0);assert.equal(browserNetwork,0);
   const references=await window.webContents.executeJavaScript(`Array.from(document.querySelectorAll('a[data-reader-ref]'),link=>{
     const targets=Array.from(document.querySelectorAll('[data-reader-target]')).filter(el=>el.dataset.readerTarget===link.dataset.readerRef);
     return [targets.length,targets[0]?.textContent,targets[0]?.dataset.readerNote==='true'];
   })`);
   assert.deepEqual(references,[[1,'离线文档',false],[1,'离线附注',true]]);
-  console.log('Fresh Electron process, real ArticleBody/image hook: section and footnote, table/code/math and 2/2 images decoded with network disabled.');
+  console.log('Fresh Electron process, real ArticleBody/image hook: section and footnote, table/code/math and 3/3 image positions (two resources) decoded with network disabled.');
  }
  await sync?.close();await library.close();db.close();window?.destroy();app.exit(0);
 }).catch(async error=>{console.error(error);await sync?.close();await library?.close();db?.close();app.exit(1);});

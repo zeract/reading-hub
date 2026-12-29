@@ -51,13 +51,18 @@ describe("owned child process lifetime", () => {
     expect(child.stdout.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it("clears its timer when a gracefully terminated process exits", async () => {
+  // a2dd4a6 — exit before, at and after the termination deadline, including repeated cancellation.
+  it.each([0, 1, 999, 1000, 1001])("escalates only when no exit has arrived before the deadline (%i ms)", async delay => {
     vi.useFakeTimers();
     const { child, scope } = fixture();
     const stopped = scope.terminate(child as never);
+    const closing = scope.close();
+    await vi.advanceTimersByTimeAsync(delay);
     child.emit("exit", null, "SIGTERM"); await stopped;
+    await closing;
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(child.kill.mock.calls.flat()).toEqual(delay < 1000 ? ["SIGTERM"] : ["SIGTERM", "SIGKILL"]);
+    expect(child.stdout.destroy).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 

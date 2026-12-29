@@ -73,14 +73,21 @@ it("keeps the previous projection and reports storage failure in the open settin
 });
 function inspectButton() { return container.querySelector<HTMLButtonElement>(".source-collection-scope__heading button"); }
 async function save() { await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))); }
-it("keeps saved filters visible and removable when no articles or discovery capability remain", async () => {
+// d087b91 — any subset of unavailable categories can be removed independently.
+it.each(Array.from({ length: 8 }, (_, mask) => mask))("keeps saved filters reversible without discovery, removal mask %i", async (mask) => {
+  const saved = [selected, ...["history", "art"].map(key => ({ ...selected, key, label: key }))];
+  settings.scope.facetSelections = saved;
   await mount();
-  expect(options()).toHaveLength(1); expect(options()[0].textContent).toContain(selected.label);
-  expect(options()[0].querySelector("input")!.checked).toBe(true);
+  expect(options()).toHaveLength(saved.length);
   expect(container.textContent).toContain("仍会参与筛选");
-  await act(async () => options()[0].querySelector("input")!.click());
+  for (const [i, { label }] of saved.entries()) {
+    const input = options().find(option => option.textContent?.includes(label))!.querySelector("input")!;
+    expect(input.checked).toBe(true);
+    if (mask & (1 << i)) await act(async () => input.click());
+  }
   await save();
-  expect(update).toHaveBeenCalledExactlyOnceWith(source.id, { facetSelections: [], history: { mode: "none" } });
+  if (!mask) expect(update).not.toHaveBeenCalled();
+  else expect(update).toHaveBeenCalledExactlyOnceWith(source.id, { facetSelections: saved.filter((_, i) => !(mask & (1 << i))), history: { mode: "none" } });
 });
 it("allows category discovery independently of historical import and retains absent selections", async () => {
   settings.facetDiscoveryAvailable = true; settings.historyAvailable = false;

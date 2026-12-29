@@ -1,8 +1,19 @@
 import { load } from "cheerio";
 import { parseSrcset } from "../shared/srcset";
 import { publicDocumentUrl as safeUrl } from "./html-document-url";
-const normalText=(value:string)=>value.replace(/\s+/g," ").trim();
+import { normalText } from "./reader-html";
 const GENERATED_IMAGE_SIZE = /-(\d{1,5})x(\d{1,5})(?=\.[a-z0-9]{2,5}$)/i;
+
+// An empty list is transparent spacing. Undefined ends a run, including
+// authored text nodes that element-only sibling traversal would skip.
+function mediaImages($: ReturnType<typeof load>, node: any, allowWrappers: boolean): any[] | undefined {
+  if (node.type === "comment" || (node.type === "text" && !node.data.trim()) || node.name === "source") return [];
+  if (node.name === "img") return [node];
+  if (!allowWrappers || !["a", "span", "div", "picture"].includes(node.name)) return;
+  const wrapper = $(node);
+  if (!normalText(wrapper.text()) && !wrapper.find("figure, figcaption, video").length) return wrapper.find("img").toArray();
+}
+
 /** Hydrates common lazy-image and <picture> patterns before stripping markup. */
 export function hydrateLazyImages($: ReturnType<typeof load>, root: any, pageUrl: string): void {
   root.find("picture").each((_index: number, node: any) => {
@@ -18,26 +29,26 @@ export function hydrateLazyImages($: ReturnType<typeof load>, root: any, pageUrl
     const fallback = load($(node).text() || $(node).html() || "", {}, false);
     const fallbackImages = fallback("img");
     if (!fallbackImages.length) return;
-    const previousImage = $(node).prev("img");
+    const candidates: any[] = [];
+    for (const direction of ["prev", "next"] as const) {
+      for (let sibling = node[direction]; sibling; sibling = sibling[direction]) {
+        const images = mediaImages($, sibling, true);
+        if (!images) break;
+        candidates.push(...images);
+      }
+    }
+    const previousImage = $(node).prev("img").filter((_index, image) => candidates.includes(image));
+    const candidateImages = candidates.map(sibling => $(sibling));
     const replacement = $("<div>");
     fallbackImages.each((_fallbackIndex, fallbackNode) => {
       const fallbackImage = fallback(fallbackNode);
-      const fallbackSrc = imageSource(fallbackImage, pageUrl);
+      const fallbackSources = imageSources(fallbackImage, pageUrl);
+      const [fallbackSrc] = fallbackSources;
       if (!fallbackSrc) return;
-      const neighbours = $(node).prev().add($(node).next());
-      const candidates = $(node).siblings("img").toArray();
-      neighbours.each((_index: number, sibling: any) => {
-        const wrapper = $(sibling);
-        // A transparent media wrapper still belongs to this fallback pair.
-        // Do not search across prose or separate authored figures.
-        if (wrapper.is("a, span, div, picture") && !normalText(wrapper.text()) && !wrapper.find("figure, figcaption").length) {
-          candidates.push(...wrapper.find("img").toArray());
-        }
-      });
-      const fallbackKeys = new Set(imageSources(fallbackImage, pageUrl).map(imageAssetKey));
-      const equivalentSibling = candidates.map((sibling: any) => $(sibling)).find((image: any) => {
-        const selectedKey = imageAssetKey(imageSource(image, pageUrl));
-        return fallbackKeys.has(selectedKey) || imageSources(image, pageUrl).some((url) => imageAssetKey(url) === imageAssetKey(fallbackSrc));
+      const fallbackKeys = fallbackSources.map(imageAssetKey);
+      const equivalentSibling = candidateImages.find(image => {
+        const keys = imageSources(image, pageUrl).map(imageAssetKey);
+        return fallbackKeys.includes(keys[0]) || keys.includes(fallbackKeys[0]);
       });
       // WordPress can put the static fallback before a lazy sibling. Merge
       // only an equivalent asset; adjacency alone does not establish identity.
@@ -84,22 +95,25 @@ function removeLocalDuplicateImages($: ReturnType<typeof load>, root: any, pageU
 
 function removeDuplicateImagesIn($: ReturnType<typeof load>, container: any, pageUrl: string, directOnly = false): void {
   const seen = new Map<string, any>();
-  const images = directOnly ? container.children("img").toArray() : container.find("img").toArray();
-  for (const node of images) {
-    const image = $(node);
-    const src = imageSource(image, pageUrl);
-    const key = imageAssetKey(src);
-    if (!key) continue;
-    const previous = seen.get(key);
-    if (!previous) { seen.set(key, image); continue; }
-    const keepNew = imageVariantScore(src) > imageVariantScore(imageSource(previous, pageUrl));
-    const kept = keepNew ? image : previous;
-    const removed = keepNew ? previous : image;
-    if (!normalText(kept.attr("alt") || "") && normalText(removed.attr("alt") || "")) kept.attr("alt", removed.attr("alt"));
-    const parentLink = removed.parent("a");
-    removed.remove();
-    if (parentLink.length && !parentLink.find("img").length && !normalText(parentLink.text())) parentLink.remove();
-    if (keepNew) seen.set(key, image);
+  for (const node of container.contents().toArray()) {
+    const images = mediaImages($, node, !directOnly);
+    if (!images) { seen.clear(); continue; }
+    for (const candidate of images) {
+      const image = $(candidate);
+      const src = imageSource(image, pageUrl);
+      const key = imageAssetKey(src);
+      if (!key) continue;
+      const previous = seen.get(key);
+      if (!previous) { seen.set(key, image); continue; }
+      const keepNew = imageVariantScore(src) > imageVariantScore(imageSource(previous, pageUrl));
+      const kept = keepNew ? image : previous;
+      const removed = keepNew ? previous : image;
+      if (!normalText(kept.attr("alt") || "") && normalText(removed.attr("alt") || "")) kept.attr("alt", removed.attr("alt"));
+      const parentLink = removed.parent("a");
+      removed.remove();
+      if (parentLink.length && !parentLink.find("img").length && !normalText(parentLink.text())) parentLink.remove();
+      if (keepNew) seen.set(key, image);
+    }
   }
 }
 

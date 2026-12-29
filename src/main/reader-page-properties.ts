@@ -1,3 +1,4 @@
+import { normalText } from "./reader-html";
 import type { CheerioAPI } from "cheerio";
 
 const PANEL_HINT = /(?:^|[-_])(?:page[-_])?(?:properties|metadata)(?:[-_]|$)/i;
@@ -62,8 +63,4 @@ function isSubstantiveSibling(element: any): boolean {
   return element.is("p, li, blockquote, pre, table, figure, img, video")
     || element.find("p, li, blockquote, pre, table, figure, img, video").length > 0
     || normalText(element.text()).length >= 80;
-}
-
-function normalText(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
 }

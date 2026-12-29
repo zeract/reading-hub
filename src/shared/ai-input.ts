@@ -16,6 +16,14 @@ export const MAX_AI_ARTICLE_RAW_TEXT_LENGTH = MAX_AI_ARTICLE_TEXT_LENGTH * 8;
 export const MAX_AI_SOURCE_TITLE_LENGTH = 200;
 export const MAX_AI_SELECTION_TEXT_LENGTH = 2_000;
 
+/** Keep split pairs across chunks, but never end the UTF-16 budget with a
+ * high surrogate. Callers count all original units, including an omitted one. */
+export function limitAiText(text: string, limit: number): string {
+  if (text.length < limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
 /**
  * Normalise a renderer-produced article excerpt before crossing IPC. The main
  * process applies this again defensively, so an old renderer cannot bypass

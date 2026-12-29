@@ -7,12 +7,6 @@ import type { PendingPreview } from "../src/shared/ipc";
 import { stubDialogPlatform } from "./dialog-platform";
 
 stubDialogPlatform();
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 const result = (token: string): PendingPreview => ({ token, probe: { title: token, url: `https://example.com/${token}`, kind: "rss", confidence: 1, requiresReview: false, preview: [] } });
 let root: Root;
 let container: HTMLDivElement;
@@ -39,7 +33,7 @@ function submit() { container.querySelector("form")!.dispatchEvent(new Event("su
 const submitButton = () => container.querySelector<HTMLButtonElement>(".dialog-actions .primary")!;
 
 it("publishes only a successfully resolved current probe", async () => {
-  const request = deferred<PendingPreview>(); preview.mockReturnValue(request.promise);
+  const request = Promise.withResolvers<PendingPreview>(); preview.mockReturnValue(request.promise);
   await edit("https://example.com/current"); await act(async () => submit());
   expect(publish).not.toHaveBeenCalled(); expect(submitButton().disabled).toBe(true);
   expect(container.querySelector('[role="status"]')?.textContent).toBe("正在探测来源…");
@@ -48,7 +42,7 @@ it("publishes only a successfully resolved current probe", async () => {
 });
 
 it("does not publish after the dialog closes and reopens", async () => {
-  const request = deferred<PendingPreview>(); preview.mockReturnValue(request.promise);
+  const request = Promise.withResolvers<PendingPreview>(); preview.mockReturnValue(request.promise);
   await edit("https://example.com/old"); await act(async () => submit());
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.click());
   await act(async () => mount());
@@ -58,7 +52,7 @@ it("does not publish after the dialog closes and reopens", async () => {
 });
 
 it("does not publish after switching to another source method", async () => {
-  const request = deferred<PendingPreview>(); preview.mockReturnValue(request.promise);
+  const request = Promise.withResolvers<PendingPreview>(); preview.mockReturnValue(request.promise);
   await edit("https://example.com/old"); await act(async () => submit());
   await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((button) => button.textContent === "学术作者")!.click());
   await act(async () => request.resolve(result("old")));
@@ -67,7 +61,7 @@ it("does not publish after switching to another source method", async () => {
 });
 
 it("invalidates a closing form before a queued completion runs", async () => {
-  const request = deferred<PendingPreview>(); preview.mockReturnValue(request.promise);
+  const request = Promise.withResolvers<PendingPreview>(); preview.mockReturnValue(request.promise);
   await edit("https://example.com/old"); await act(async () => submit());
   await act(async () => {
     container.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!.click();
@@ -78,7 +72,7 @@ it("invalidates a closing form before a queued completion runs", async () => {
 });
 
 it("invalidates at URL edit time and keeps a newer probe busy when the old one settles", async () => {
-  const old = deferred<PendingPreview>(); const current = deferred<PendingPreview>();
+  const old = Promise.withResolvers<PendingPreview>(); const current = Promise.withResolvers<PendingPreview>();
   preview.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
   await edit("https://example.com/old"); await act(async () => submit());
   await edit("https://example.com/current"); await act(async () => submit());
@@ -89,7 +83,7 @@ it("invalidates at URL edit time and keeps a newer probe busy when the old one s
 });
 
 it("ignores stale failures but displays a current failure and allows retry", async () => {
-  const old = deferred<PendingPreview>(); const current = deferred<PendingPreview>();
+  const old = Promise.withResolvers<PendingPreview>(); const current = Promise.withResolvers<PendingPreview>();
   preview.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise).mockResolvedValue(result("retry"));
   await edit("https://example.com/old"); await act(async () => submit());
   await edit("https://example.com/current"); await act(async () => submit());
@@ -101,15 +95,16 @@ it("ignores stale failures but displays a current failure and allows retry", asy
   expect(publish).toHaveBeenCalledExactlyOnceWith(result("retry"));
 });
 
-it("locks duplicate submissions before React disables the button", async () => {
-  const request = deferred<PendingPreview>(); preview.mockReturnValue(request.promise);
-  await edit("https://example.com/current"); await act(async () => { submit(); submit(); });
+// 7942675
+it.each([2, 3, 8])("locks %i submissions before React disables the button", async count => {
+  const request = Promise.withResolvers<PendingPreview>(); preview.mockReturnValue(request.promise);
+  await edit("https://example.com/current"); await act(async () => { for (let i = 0; i < count; i++) submit(); });
   expect(preview).toHaveBeenCalledTimes(1);
   await act(async () => request.resolve(result("current")));
 });
 
 it("does not overlap probing with OPML import, even if the URL is edited", async () => {
-  const request = deferred<{ cancelled: boolean }>(); importOpml.mockReturnValue(request.promise);
+  const request = Promise.withResolvers<{ cancelled: boolean }>(); importOpml.mockReturnValue(request.promise);
   await act(async () => container.querySelector<HTMLButtonElement>('.dialog-actions button[type="button"]')!.click());
   await edit("https://example.com/current"); await act(async () => submit());
   expect(preview).not.toHaveBeenCalled(); expect(submitButton().disabled).toBe(true);

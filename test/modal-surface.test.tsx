@@ -23,13 +23,13 @@ it("opens through StrictMode effect replay and closes before removal", async () 
   expect(dialog.open).toBe(false);
 });
 
-it("routes native cancellation to the current owner without closing behind React", async () => {
-  const oldClose = vi.fn(); const close = vi.fn();
-  await act(async () => root.render(view(oldClose)));
-  await act(async () => root.render(view(close)));
+// ee56dad — ownership depends only on the last committed render.
+it.each([1, 2, 5, 12])("routes native cancellation only to owner %i without closing behind React", async (count) => {
+  const owners = Array.from({ length: count }, () => vi.fn());
+  for (const close of owners) await act(async () => root.render(view(close)));
   const event = new Event("cancel", { cancelable: true });
   await act(async () => container.querySelector("dialog")!.dispatchEvent(event));
-  expect(close).toHaveBeenCalledOnce(); expect(oldClose).not.toHaveBeenCalled();
+  expect(owners.map(close => close.mock.calls.length)).toEqual(owners.map((_, i) => Number(i === count - 1)));
   expect(event.defaultPrevented).toBe(true);
   expect(container.querySelector("dialog")!.open).toBe(true);
 });

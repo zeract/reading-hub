@@ -37,15 +37,15 @@ describe("source icons", () => {
   });
 });
 
-
-it.each([
-  ["zhihu.com", "zhihu"], ["www.zhihu.com", "zhihu"], ["column.zhihu.com", "zhihu"],
-  ["xiaohongshu.com", "xiaohongshu"], ["www.xiaohongshu.com", "xiaohongshu"],
-  ["notxiaohongshu.com", "rss"], ["xiaohongshu.com.example.org", "rss"],
-  ["notzhihu.com", "rss"], ["zhihu.com.example.org", "rss"],
-  ["x.com", "x"], ["twitter.com", "x"], ["notx.com", "rss"]
-])("matches platform icon domains at label boundaries: %s", (host, expected) => {
-  const item = source({ url: `https://${host}/feed` });
-  expect(sourceIconKind(item)).toBe(expected);
-  expect(sourceFaviconCandidate(item)).toBe(expected === "rss" ? `https://${host}/favicon.ico` : undefined);
-});
+// c304fb1 — domain labels distinguish platform sites from unrelated lookalikes.
+for (const [domain, kind] of Object.entries({ "zhihu.com": "zhihu", "xiaohongshu.com": "xiaohongshu", "x.com": "x", "twitter.com": "x" })) {
+  it.each(["", "www.", "column.", "a.b.", "not", "x-"])("classifies %s" + domain + " and unrelated suffixes", (prefix) => {
+    for (const suffix of ["", ".example.org"]) {
+      const host = prefix + domain + suffix;
+      const expected = !suffix && (!prefix || prefix.endsWith(".")) ? kind : "rss";
+      const item = source({ url: `https://${host}/feed` });
+      expect(sourceIconKind(item)).toBe(expected);
+      expect(sourceFaviconCandidate(item)).toBe(expected === "rss" ? `https://${host}/favicon.ico` : undefined);
+    }
+  });
+}

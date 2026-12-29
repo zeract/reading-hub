@@ -157,13 +157,14 @@ describe("Zhihu login attempt lifetime", () => {
     expect(mocks.windows).toHaveLength(0);
   });
 
-  it("authenticates once despite repeated navigation and cookie events", async () => {
+  // 080961f
+  it.each([1, 2, 8])("authenticates once despite navigation and %i cookie events", async count => {
     mocks.cookies.mockResolvedValue([{ name: "z_c0" }]);
     const connector = new ZhihuFollowConnector();
     const authenticated = vi.fn(async () => undefined);
     connector.setOnAuthenticated(authenticated);
     await connector.beginLogin();
-    for (const listener of mocks.cookieListeners) { listener(); listener(); }
+    for (let i = 0; i < count; i++) for (const listener of mocks.cookieListeners) listener();
     mocks.windows[0].webContents.emit("did-navigate", {}, "https://www.zhihu.com/follow");
     await vi.advanceTimersByTimeAsync(800);
     expect(authenticated).toHaveBeenCalledTimes(1);

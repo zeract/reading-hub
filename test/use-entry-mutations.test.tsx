@@ -5,12 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Entry } from "../src/shared/types";
 import { useEntryMutations } from "../src/renderer/use-entry-mutations";
 
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 const entry = { id: "one" } as Entry;
 let actions: ReturnType<typeof useEntryMutations>;
 let root: Root;
@@ -39,7 +33,7 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 it("shares same-event and cross-view duplicates until the refreshed list is ready", async () => {
-  const write = deferred(); const refresh = deferred();
+  const write = Promise.withResolvers<void>(); const refresh = Promise.withResolvers<void>();
   saveFavorite.mockReturnValue(write.promise); reload.mockReturnValue(refresh.promise);
   let first!: Promise<boolean>; let duplicate!: Promise<boolean>;
   const update = actions.updateEntry;
@@ -61,7 +55,7 @@ it("shares same-event and cross-view duplicates until the refreshed list is read
 });
 
 it("preserves opposite intents in order and only joins the latest matching intent", async () => {
-  const firstWrite = deferred(); saveRead.mockReturnValueOnce(firstWrite.promise);
+  const firstWrite = Promise.withResolvers<void>(); saveRead.mockReturnValueOnce(firstWrite.promise);
   let first!: Promise<boolean>; let second!: Promise<boolean>; let third!: Promise<boolean>;
   await act(async () => {
     first = actions.updateEntry(entry, "read", true);
@@ -76,8 +70,30 @@ it("preserves opposite intents in order and only joins the latest matching inten
   expect(actions.isEntryUpdating(entry.id, "read")).toBe(false);
 });
 
+// 56972ac, 84c31af. For any burst of five intents, each maximal run owns one
+// write and one result, even if every subsequent list refresh fails.
+it("commits per-field intent runs in order and shares exactly consecutive duplicates", async () => {
+  reload.mockRejectedValue(new Error("list unavailable"));
+  for (const field of ["favorite", "read"] as const) for (let mask = 0; mask < 32; mask++) {
+    const write = field === "favorite" ? saveFavorite : saveRead;
+    write.mockClear(); committed.mockClear(); reload.mockClear();
+    const values = [1, 2, 4, 8, 16].map(bit => Boolean(mask & bit));
+    const runs = values.filter((value, i) => value !== values[i - 1]);
+    await act(async () => {
+      const requests = values.map(value => actions.updateEntry(entry, field, value));
+      expect(new Set(requests).size).toBe(runs.length);
+      expect(await Promise.all(requests)).toEqual(values.map(() => true));
+    });
+    expect(write.mock.calls).toEqual(runs.map(value => [entry.id, value]));
+    expect(committed.mock.calls).toEqual(runs.map(value => [entry.id, field, value]));
+    expect(reload).toHaveBeenCalledTimes(runs.length);
+    expect(actions.isEntryUpdating(entry.id, field)).toBe(false);
+  }
+  expect(error).not.toHaveBeenCalled();
+});
+
 it("does not block another article or another field on the same article", async () => {
-  const write = deferred(); saveFavorite.mockReturnValueOnce(write.promise);
+  const write = Promise.withResolvers<void>(); saveFavorite.mockReturnValueOnce(write.promise);
   let pending!: Promise<boolean>;
   await act(async () => { pending = actions.updateEntry(entry, "favorite", true); });
   await act(async () => {
@@ -91,7 +107,7 @@ it("does not block another article or another field on the same article", async 
 });
 
 it("reports a failed write once, releases its key, and allows retry", async () => {
-  const write = deferred(); saveFavorite.mockReturnValueOnce(write.promise);
+  const write = Promise.withResolvers<void>(); saveFavorite.mockReturnValueOnce(write.promise);
   let first!: Promise<boolean>; let duplicate!: Promise<boolean>;
   await act(async () => {
     first = actions.updateEntry(entry, "favorite", true);
@@ -129,7 +145,7 @@ it("keeps a committed write successful when the read model fails", async () => {
 });
 
 it("shares automatic read requests across StrictMode effect replay", async () => {
-  const write = deferred(); saveRead.mockReturnValue(write.promise);
+  const write = Promise.withResolvers<void>(); saveRead.mockReturnValue(write.promise);
   await act(async () => root.render(<StrictMode><Harness autoRead /></StrictMode>));
   expect(saveRead).toHaveBeenCalledExactlyOnceWith(entry.id, true);
   expect(actions.isEntryUpdating(entry.id, "read")).toBe(true);
@@ -138,7 +154,7 @@ it("shares automatic read requests across StrictMode effect replay", async () =>
 });
 
 it("finishes accepted writes after unmount without updating a replacement owner", async () => {
-  const write = deferred(); saveRead.mockReturnValueOnce(write.promise);
+  const write = Promise.withResolvers<void>(); saveRead.mockReturnValueOnce(write.promise);
   let first!: Promise<boolean>; let second!: Promise<boolean>;
   await act(async () => {
     first = actions.updateEntry(entry, "read", true);
@@ -156,7 +172,7 @@ it("finishes accepted writes after unmount without updating a replacement owner"
 });
 
 it("captures a queued intent's reporter at admission rather than when its write starts", async () => {
-  const firstWrite = deferred(); const secondWrite = deferred();
+  const firstWrite = Promise.withResolvers<void>(); const secondWrite = Promise.withResolvers<void>();
   const firstError = vi.fn(); const queuedError = vi.fn(); const laterError = vi.fn();
   createErrorReporter.mockReturnValueOnce(firstError).mockReturnValueOnce(queuedError);
   saveRead.mockReturnValueOnce(firstWrite.promise).mockReturnValueOnce(secondWrite.promise);

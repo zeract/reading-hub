@@ -165,17 +165,26 @@ describe("library read-model", () => {
     expect(library.paginationError).toBeUndefined();
   });
 
-  it.each(["refresh", "navigation", "unmount"])("ignores a delayed page failure after %s", async (action) => {
-    let reject!: (error: Error) => void;
-    listPage.mockImplementationOnce(() => new Promise<EntryPage>((_resolve, fail) => { reject = fail; }));
+  // 7bb2474, bf9991c
+  it.each(["refresh", "navigation", "search", "unmount"].flatMap(action => [true, false].map(fail => ({ action, fail }))))
+  ("ignores a delayed page after $action (failure=$fail)", async ({ action, fail }) => {
+    const page = Promise.withResolvers<EntryPage>();
+    listPage.mockReturnValueOnce(page.promise);
     let loading!: Promise<void>;
     await act(async () => { loading = library.loadMoreEntries(); });
     await act(async () => {
       if (action === "refresh") await library.reload();
       else if (action === "navigation") library.selectSource("other");
+      else if (action === "search") library.setEntrySearch("replacement");
       else root.render(null);
     });
-    await act(async () => { reject(new Error("Obsolete page failure")); await loading; });
+    const previous = library.entries;
+    await act(async () => {
+      if (fail) page.reject(new Error("Obsolete page failure"));
+      else page.resolve({ entries: records.slice(100) });
+      await loading;
+    });
+    expect(library.entries).toBe(previous);
     expect(library.paginationError).toBeUndefined();
     expect(library.reloadError).toBeUndefined();
   });
@@ -261,14 +270,15 @@ describe("library read-model", () => {
     await act(async () => finishCurrent({ entries: [] }));
     expect(library.loadingEntries).toBe(false);
   });
-  it("uses the current selection when a retained reload runs after navigation", async () => {
+  // 2b65f10
+  it.each(["current query", "中文", " a%_b "])("uses the current selection after navigating and searching %s", async text => {
     await act(async () => library.selectSource("previous"));
     const afterMutation = library.reload;
     await act(async () => library.selectSource("current"));
-    await act(async () => library.setEntrySearch("current query"));
+    await act(async () => library.setEntrySearch(text));
     await act(async () => afterMutation());
     expect(library.activeSourceId).toBe("current");
-    expect(listPage.mock.lastCall?.[0]).toMatchObject({ sourceId: "current", search: "current query" });
+    expect(listPage.mock.lastCall?.[0]).toMatchObject({ sourceId: "current", search: text });
   });
 
   it("uses a navigation accepted earlier in the same batch for refresh", async () => {

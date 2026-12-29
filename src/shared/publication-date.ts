@@ -15,9 +15,3 @@ export function sanitizePublishedAt(value: number | undefined, observedAt = Date
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   return value <= observedAt + MAX_FUTURE_PUBLICATION_SKEW_MS ? value : undefined;
 }
-
-/** Used by persistence upgrades to repair timestamps written by older builds. */
-export function isFuturePublishedAt(value: number | null | undefined, observedAt = Date.now()): boolean {
-  return typeof value === "number" && Number.isFinite(value)
-    && value > observedAt + MAX_FUTURE_PUBLICATION_SKEW_MS;
-}

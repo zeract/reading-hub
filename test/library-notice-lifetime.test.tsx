@@ -113,3 +113,59 @@ it("keeps the article open and preserves focus on a surviving row when its neigh
   expect(container.querySelector(".timeline .count")?.textContent).toBe("1 篇内容");
   expect(pages).not.toHaveBeenCalled();
 });
+
+// 4304054 — the committed delete and restore must survive independent
+// snapshot failures. Only failed restore writes should leave a retry action.
+it.each(["getLibraryRevision", "listSources", "listEntryPage", "getLibraryCounts"] as const)(
+  "retains undo across a failed %s and removes it once restoration commits", async read => {
+    const failure = new Error("Snapshot unavailable");
+    const restore = vi.fn(async () => { pages.mockResolvedValue({ entries: [entry] }); });
+    Object.assign(window.reader, { restoreEntry: restore });
+    vi.mocked(window.reader[read]).mockRejectedValueOnce(failure);
+    await click(".delete-entry");
+    expect(container.querySelector(".notice-message")?.textContent).toContain(failure.message);
+    await click(".library-filter.selected");
+    expect(container.querySelector(".entry-card")).toBeNull();
+    expect(container.querySelector(".notice-actions")?.textContent).toContain("撤销删除");
+    restore.mockRejectedValueOnce(new Error("Restore failed"));
+    await click(".notice-actions button");
+    expect(container.querySelector(".notice-message")?.textContent).toContain("Restore failed");
+    vi.mocked(window.reader[read]).mockRejectedValueOnce(failure);
+    await click(".notice-actions button");
+    expect(container.querySelector(".notice-message")?.textContent).toContain(failure.message);
+    await click(".library-filter.selected");
+    expect(container.querySelector(".entry-card h2")?.textContent).toBe(entry.title);
+    expect(container.querySelector(".notice-actions")).toBeNull();
+    expect(window.reader.dismissEntry).toHaveBeenCalledExactlyOnceWith(entry.id);
+    expect(restore.mock.calls).toEqual([[entry.id], [entry.id]]);
+  }
+);
+
+// f7c93f3
+it("reconciles selected metadata by identity across reorder, disappearance and return without reopening the body", async () => {
+  const selected = { ...entry, read: true };
+  const readEntry = vi.fn(async () => ({kind: "article", article: {
+    entryId: entry.id, title: entry.title, url: entry.url, contentHtml: "<p>Local body</p>"
+  }}));
+  Object.assign(window.reader, {readEntry, getArticleRewrite: vi.fn(async () => undefined)});
+  pages.mockResolvedValue({entries: [selected]});
+  await click(".library-filter.selected");
+  await click(".entry-main");
+  const body = container.querySelector(".article-body");
+  expect(body?.textContent).toBe("Local body");
+  const favorite = () => container.querySelector(".reader-view .favorite-button")?.getAttribute("aria-pressed");
+  for (const position of [0, 1, 2]) {
+    for (const value of [false, true]) {
+      const others = ["a", "b"].map(id => ({...selected, id, favorite: !value}));
+      const present = others.slice();
+      present.splice(position, 0, {...selected, favorite: value});
+      for (const entries of [present, others, []]) {
+        pages.mockResolvedValueOnce({entries});
+        await click('[aria-label="重新载入收件箱"]');
+        expect(favorite()).toBe(String(value));
+        expect(container.querySelector(".article-body")).toBe(body);
+      }
+    }
+  }
+  expect(readEntry).toHaveBeenCalledOnce();
+});

@@ -10,13 +10,14 @@ const client = () => new PublicHttpClient({ assertAllowed: vi.fn().mockResolvedV
 describe("bounded image responses", () => {
   afterEach(() => { vi.resetAllMocks(); vi.useRealTimers(); });
 
-  it("stops at the first oversized chunk instead of buffering the complete image", async () => {
+  // 407d0ba
+  it.each([1, 65_536, 4_000_000, 7_999_999])("stops at the first oversized chunk after a %i-byte first fragment", async cut => {
     let pulls = 0;
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
         pulls += 1;
-        if (pulls <= 2) controller.enqueue(new Uint8Array(4_000_000));
+        if (pulls <= 2) controller.enqueue(new Uint8Array(pulls === 1 ? cut : 8_000_000 - cut));
         else if (pulls === 3) controller.enqueue(new Uint8Array(1));
         else if (pulls === 4) controller.enqueue(new Uint8Array(4_000_000));
         else controller.close();

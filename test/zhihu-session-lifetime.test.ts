@@ -139,9 +139,10 @@ describe.each(["feed", "article"] as const)("Zhihu %s session lifetime", (kind) 
     }
   });
 
-  it("uses one deadline across configuration, navigation and extraction", async () => {
-    mocks.configure.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 15_000)));
-    mocks.navigate.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 12_000)));
+  // 095ee42
+  it.each([10_000, 15_000, 18_000])("shares one deadline across %i ms of configuration and remaining navigation", async setup => {
+    mocks.configure.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, setup)));
+    mocks.navigate.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 27_000 - setup)));
     const evaluated = barrier<string>();
     mocks.evaluate.mockImplementationOnce(() => evaluated.wait);
     const connector = new ZhihuFollowConnector();
@@ -157,7 +158,8 @@ describe.each(["feed", "article"] as const)("Zhihu %s session lifetime", (kind) 
     } finally { evaluated.release("Late HTML"); connector.close(); await pending; }
   });
 
-  it("preserves caller cancellation and disposes the background deadline", async () => {
+  // cf44fe2
+  it.each([0, 1, 12_000, 29_999])("cancels the owned reading window after %i ms and disposes its deadline", async elapsed => {
     const navigated = barrier<void>();
     mocks.navigate.mockImplementationOnce(() => navigated.wait);
     const connector = new ZhihuFollowConnector();
@@ -166,7 +168,7 @@ describe.each(["feed", "article"] as const)("Zhihu %s session lifetime", (kind) 
     const pending = (kind === "feed" ? connector.fetchEntries(caller.signal)
       : connector.renderArticle("https://www.zhihu.com/question/1/answer/2", { signal: caller.signal })).catch((error) => error);
     try {
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(elapsed);
       caller.abort(reason);
       expect(await pending).toBe(reason);
       expect(mocks.windows[0].isDestroyed()).toBe(true);

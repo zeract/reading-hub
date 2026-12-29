@@ -33,10 +33,17 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 async function delta(text: string, requestId = "first") { await act(async () => emit({ type: "delta", requestId, text })); }
 async function paint() { await act(async () => { for (const [id, callback] of [...frames]) { frames.delete(id); callback(0); } }); }
 
-it("publishes the final partial text on error without another animation frame", async () => {
+// 7fc04d7 — all possible animation frame boundaries in this three-delta stream.
+it.each(Array.from({ length: 8 }, (_, mask) => mask))("flushes partial text on error with paint mask %i", async mask => {
   await act(async () => state.start(request("first")));
-  await delta("partial "); await delta("answer");
-  expect(state.text).toBe("");
+  let received = "", painted = "";
+  for (const [index, part] of ["par", "tial ", "answer"].entries()) {
+    received += part;
+    await delta(part);
+    if (mask & (1 << index)) { await paint(); painted = received; }
+    expect(state.text).toBe(painted);
+    expect(frames.size).toBe(received === painted ? 0 : 1);
+  }
   await act(async () => emit({ type: "error", requestId: "first", message: "Fixture failure" }));
   expect(state.text).toBe("partial answer"); expect(state.error).toBe("Fixture failure");
   expect(state.busy).toBe(false); expect(frames.size).toBe(0);

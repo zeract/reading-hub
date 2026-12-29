@@ -42,9 +42,10 @@ describe("startup data-location migration", () => {
     expect(rows(databasePath(legacyDirectory), "SELECT kind FROM sources")).toEqual([{ kind }]);
   });
 
-  it("imports a single valid legacy library into the canonical location without deleting its source", async () => {
+  // 6f694dd
+  it.each(["Electron", "Reading Hub"])("preserves the %s legacy library, backup and canonical data across restart", async name => {
     const canonicalDirectory = join(directory, "reading-hub");
-    const legacyDirectory = join(directory, "Electron");
+    const legacyDirectory = join(directory, name);
     const legacy = createLibrary(legacyDirectory, "legacy-only");
     const legacyPath = databasePath(legacyDirectory);
 

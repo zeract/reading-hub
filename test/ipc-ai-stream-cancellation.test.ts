@@ -123,20 +123,25 @@ describe("AI stream IPC cancellation", () => {
     await drain();
   });
 
-  it("keeps a replacement cancellable after the old request with the same id settles", async () => {
+  // bfbc8e9 — every order of stale success/failure for two replacements of the same ID.
+  it.each([0, 1, 2, 3, 4, 5, 6, 7])("keeps only the latest owner cancellable after stale outcomes %i", async mask => {
     const harness = createHarness();
     const drain = harness.register();
     const sender = createSender(63);
     const start = handler(IPC_CHANNELS.ai.askStream);
     const cancel = handler(IPC_CHANNELS.ai.cancelStream);
-    await start({ sender }, streamPayload("duplicate"));
-    await start({ sender }, streamPayload("duplicate"));
-    expect(harness.pending[0].signal?.aborted).toBe(true);
-    harness.pending[0].resolve(answer("obsolete"));
+    for (let i = 0; i < 3; i++) await start({ sender }, streamPayload("duplicate"));
+    for (const i of mask & 4 ? [0, 1] : [1, 0]) {
+      const stale = harness.pending[i];
+      expect(stale.signal?.aborted).toBe(true);
+      if (mask & (1 << i)) stale.reject(new Error("obsolete"));
+      else stale.resolve(answer("obsolete"));
+    }
     await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(harness.pending[2].signal?.aborted).toBe(false);
     await cancel({ sender }, "duplicate");
-    expect(harness.pending[1].signal?.aborted).toBe(true);
-    harness.pending[1].reject(new Error("cancelled replacement"));
+    expect(harness.pending[2].signal?.aborted).toBe(true);
+    harness.pending[2].reject(new Error("cancelled replacement"));
     await drain();
     expect(sender.send).not.toHaveBeenCalled();
   });

@@ -8,7 +8,8 @@ const request = { provider: "codex-cli" as const, question: "Fixture?", article:
 } };
 
 describe("completed AI subscriber ownership", () => {
-  it("releases each completed subscriber while retaining another active request", async () => {
+  // d57954e — exhaust both completion orders while both runner callbacks remain reachable.
+  it.each([0, 1])("releases subscriber %i first and retains the other active request", async finished => {
     const delivered: string[] = [];
     class Subscriber {
       constructor(readonly id: string) {}
@@ -27,18 +28,18 @@ describe("completed AI subscriber ownership", () => {
       const subscriber = new Subscriber(id);
       return service.askStream(request, subscriber.publish.bind(subscriber));
     }
-    const first = start("first"), second = start("second");
+    const pending = [start("first"), start("second")], active = 1 - finished;
     await vi.waitFor(() => expect(complete).toHaveLength(2));
     expect(queryObjects(Subscriber, { format: "count" })).toBe(2);
-    complete[0]("First"); await first;
+    complete[finished]("Done"); await pending[finished];
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(queryObjects(Subscriber, { format: "count" })).toBe(1);
-    retained[0]("Late"); retained[1]("Still active");
-    expect(delivered).toEqual(["second:Still active"]);
-    complete[1]("Second"); await second;
+    retained[finished]("Late"); retained[active]("Still active");
+    expect(delivered).toEqual([["first", "second"][active] + ":Still active"]);
+    complete[active]("Done"); await pending[active];
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(queryObjects(Subscriber, { format: "count" })).toBe(0);
-    retained[1]("Late");
+    retained[active]("Late");
     expect(delivered).toHaveLength(1);
   });
 

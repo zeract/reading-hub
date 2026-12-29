@@ -44,6 +44,23 @@ describe("source method navigation", () => {
     expect(container.querySelector("#academic-query")).toBeNull();
   });
 
+  // 00b07c5
+  it("preserves selection for every starting tab and navigation key", async () => {
+    const all = tabs();
+    for (const [i, tab] of all.entries()) {
+      await act(async () => tab.click());
+      for (const [name, to] of Object.entries({ Home: 0, End: all.length - 1,
+        ArrowLeft: (i + all.length - 1) % all.length, ArrowRight: (i + 1) % all.length })) {
+        await act(async () => tab.focus());
+        expect((await key(name)).defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(all[to]);
+        expect(all.filter(t => t.tabIndex === 0)).toEqual([all[to]]);
+        expect(all.filter(t => t.getAttribute("aria-selected") === "true")).toEqual([tab]);
+        expect(panel().getAttribute("aria-labelledby")).toBe(tab.id);
+      }
+    }
+  });
+
   it("moves and wraps focus without activating a different source method", async () => {
     await act(async () => tabs()[0].focus());
     expect((await key("ArrowLeft")).defaultPrevented).toBe(true);

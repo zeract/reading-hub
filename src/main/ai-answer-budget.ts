@@ -1,13 +1,8 @@
+import { limitAiText } from "../shared/ai-input";
 import { MAX_AI_ANSWER_LENGTH } from "../shared/types";
 
-/** Keep the existing UTF-16 budget without cutting a surrogate pair in half. */
 export function truncateAiAnswer(text: string, limit = MAX_AI_ANSWER_LENGTH): string {
-  let end = Math.min(text.length, limit);
-  const last = text.charCodeAt(end - 1);
-  // At the budget boundary, a high surrogate cannot fit its partner, even
-  // when that partner will arrive in a later delta.
-  if (end === limit && last >= 0xd800 && last <= 0xdbff) end--;
-  return text.slice(0, end);
+  return limitAiText(text, limit);
 }
 
 /** Count the original prefix, including a code unit omitted at the boundary. */

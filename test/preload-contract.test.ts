@@ -19,15 +19,17 @@ describe("sandbox preload contract", () => {
     expect(readLiteral(declaration!.initializer!)).toEqual(sharedChannels);
   });
 
-  it("does not emit a relative require from the sandboxed preload", () => {
+  // dc79264
+  it.each([ts.ScriptTarget.ES2020, ts.ScriptTarget.ES2022, ts.ScriptTarget.ESNext])(
+    "emits only sandbox-supported Electron imports at target %d", target => {
     const emitted = ts.transpileModule(preloadSource, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target }
     }).outputText;
 
     const emittedFile = ts.createSourceFile("preload.js", emitted, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
     const requiredModules = collectRequires(emittedFile);
     expect(requiredModules).not.toContain("../shared/ipc");
-    expect(requiredModules).toContain("electron");
+    expect(requiredModules).toEqual(["electron"]);
     expect(emitted).toContain('contextBridge.exposeInMainWorld("reader", readerApi)');
   });
 });

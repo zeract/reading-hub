@@ -4,12 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAsyncAction } from "../src/renderer/use-async-action";
 
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 let action: ReturnType<typeof useAsyncAction>;
 let root: Root;
 let container: HTMLDivElement;
@@ -27,7 +21,7 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 it("admits one command synchronously while React still shows the previous state", async () => {
-  const request = deferred(); const task = vi.fn(() => request.promise);
+  const request = Promise.withResolvers<void>(); const task = vi.fn(() => request.promise);
   await act(async () => { void action.run(task); void action.run(task); });
   expect(task).toHaveBeenCalledOnce(); expect(action.isRunning()).toBe(true);
   expect(container.textContent).toBe("busy:");
@@ -36,7 +30,7 @@ it("admits one command synchronously while React still shows the previous state"
 });
 
 it("keeps a replacement locked when an invalidated action completes", async () => {
-  const old = deferred(); const current = deferred(); let oldIsCurrent!: () => boolean;
+  const old = Promise.withResolvers<void>(); const current = Promise.withResolvers<void>(); let oldIsCurrent!: () => boolean;
   await act(async () => { void action.run((check) => { oldIsCurrent = check; return old.promise; }); });
   await act(async () => { action.invalidate(); void action.run(() => current.promise); });
   expect(oldIsCurrent()).toBe(false);
@@ -46,7 +40,7 @@ it("keeps a replacement locked when an invalidated action completes", async () =
 });
 
 it("does not surface obsolete errors while a replacement is running", async () => {
-  const old = deferred(); const current = deferred();
+  const old = Promise.withResolvers<void>(); const current = Promise.withResolvers<void>();
   await act(async () => { void action.run(() => old.promise); });
   await act(async () => { action.invalidate(); void action.run(() => current.promise); });
   await act(async () => old.reject(new Error("Obsolete failure")));
@@ -58,14 +52,14 @@ it("does not surface obsolete errors while a replacement is running", async () =
 it("formats synchronous failures and clears them when retry starts", async () => {
   await act(async () => { await action.run(() => { throw new Error("Error invoking remote method 'source:confirm': Error: Retry required"); }); });
   expect(action.error).toBe("Retry required"); expect(action.isRunning()).toBe(false);
-  const request = deferred();
+  const request = Promise.withResolvers<void>();
   await act(async () => { void action.run(() => request.promise); });
   expect(action.error).toBeUndefined(); expect(action.busy).toBe(true);
   await act(async () => request.resolve());
 });
 
 it("invalidates on unmount and refuses commands from retained callbacks", async () => {
-  const request = deferred(); let isCurrent!: () => boolean;
+  const request = Promise.withResolvers<void>(); let isCurrent!: () => boolean;
   await act(async () => { void action.run((check) => { isCurrent = check; return request.promise; }); });
   const run = action.run;
   await act(async () => root.render(null));
@@ -76,7 +70,7 @@ it("invalidates on unmount and refuses commands from retained callbacks", async 
 });
 
 it("starts a fresh action after StrictMode effect replay", async () => {
-  const old = deferred(); const current = deferred(); const guards: Array<() => boolean> = [];
+  const old = Promise.withResolvers<void>(); const current = Promise.withResolvers<void>(); const guards: Array<() => boolean> = [];
   const start = vi.fn((check: () => boolean) => { guards.push(check); return guards.length === 1 ? old.promise : current.promise; });
   await act(async () => root.render(<StrictMode><Harness start={start} /></StrictMode>));
   expect(start).toHaveBeenCalledTimes(2); expect(guards[0]()).toBe(false); expect(guards[1]()).toBe(true);

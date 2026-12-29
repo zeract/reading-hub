@@ -37,10 +37,11 @@ function submit() {
 }
 
 describe.each(cases)("$label connection lifetime", (item) => {
-  it("starts only one operation before the disabled state renders", async () => {
+  // 1967462
+  it.each([2, 3, 8])("starts one operation for %i submissions in the same batch", async count => {
     let resolve!: () => void;
     request.mockReturnValue(new Promise<void>((done) => { resolve = done; }));
-    await select(item); await act(async () => { submit(); submit(); });
+    await select(item); await act(async () => { for (let i = 0; i < count; i++) submit(); });
     expect(request).toHaveBeenCalledOnce();
     expect(container.querySelector('[role="status"]')?.textContent).toContain("正在");
     await act(async () => resolve());

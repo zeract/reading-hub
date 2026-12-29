@@ -18,12 +18,13 @@ function fixture() {
 }
 afterEach(() => native.request.mockReset());
 
-it("returns redirect status and headers while aborting before any destination request", async () => {
+// dcb6560
+it.each([301, 302, 303, 307, 308])("returns status %i and headers while aborting before any destination request", async status => {
   const { request } = fixture();
   const pending = chromiumManualFetch("https://example.com/a", { redirect: "manual", credentials: "omit" });
-  request.emit("redirect", 307, "GET", "https://other.example/b", { location: ["https://other.example/b"], "set-cookie": ["one=1", "two=2"] });
+  request.emit("redirect", status, "GET", "https://other.example/b", { location: ["https://other.example/b"], "set-cookie": ["one=1", "two=2"] });
   const response = await pending;
-  expect(response.status).toBe(307);
+  expect(response.status).toBe(status);
   expect(response.headers.get("location")).toBe("https://other.example/b");
   expect(response.headers.getSetCookie()).toEqual(["one=1", "two=2"]);
   expect(response.body).toBeNull();

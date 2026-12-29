@@ -1,4 +1,5 @@
 import type { load } from "cheerio";
+import type { Element } from "domhandler";
 import { readerLanguageFromTag, readerLanguageFromSwitchText, readerLanguageLabel } from "./reader-language-variants";
 import type { ReaderLanguageVariant } from "../shared/types";
 
@@ -16,18 +17,30 @@ export interface InlineLanguages {
  * language-container tokens used by static-site generators. No scripts run.
  */
 export function selectInlineLanguages($: Document, pageUrl: string, requested?: string): InlineLanguages | undefined {
-  const groups = new Map<any, Array<{ node: any; language: string; hidden: boolean }>>();
+  // Preserve DOM order and exact ID matching, including multiple controls
+  // for one panel. Never interpret an author-provided ID as a selector.
+  const tabs = new Map<string, Element[]>();
+  $("[role='tab'][aria-controls]").each((_, tab) => {
+    const id = tab.attribs["aria-controls"];
+    const controls = tabs.get(id);
+    if (controls) controls.push(tab);
+    else tabs.set(id, [tab]);
+  });
+  const groups = new Map<Element, Array<{ node: Element; language: string; hidden: boolean }>>();
   $("article, main, [role='main'], .post-content, .article-content, .entry-content").find("div, section, article").each((_i, node) => {
+    const attrs = node.attribs;
+    const tabsForPanel = attrs.id && tabs.get(attrs.id);
+    const controls = tabsForPanel ? $(tabsForPanel) : undefined;
+    const language = readerLanguageFromTag(attrs.lang || attrs["data-lang"] || attrs["data-language"] || attrs["data-locale"])
+      || readerLanguageFromTag(controls?.attr("lang") || controls?.attr("data-lang"))
+      || (controls && readerLanguageFromSwitchText(controls.text().trim()))
+      || languageToken(attrs.class, attrs.id);
+    if (!language) return;
     const element = $(node);
-    if (element.closest("nav, aside, footer, pre, code, blockquote").length) return;
-    const id = element.attr("id");
-    const controls = id ? $("[role='tab'][aria-controls]").filter((_j, tab) => $(tab).attr("aria-controls") === id) : $([]);
-    const language = readerLanguageFromTag(element.attr("lang") || element.attr("data-lang") || element.attr("data-language") || element.attr("data-locale"))
-      || readerLanguageFromTag(controls.attr("lang") || controls.attr("data-lang"))
-      || readerLanguageFromSwitchText(controls.text().trim())
-      || languageToken(element.attr("class"), element.attr("id"));
-    if (!language || element.text().trim().length < 160 || !element.find("p, h2, h3, ul, ol").length) return;
+    if (element.closest("nav, aside, footer, pre, code, blockquote").length
+      || element.text().trim().length < 160 || !element.find("p, h2, h3, ul, ol").length) return;
     const parent = element.parent().get(0);
+    if (!parent || parent.type !== "tag") return;
     const group = groups.get(parent) || [];
     group.push({ node, language, hidden: element.is("[hidden], [aria-hidden='true']") || /(?:^|;)\s*display\s*:\s*none(?:\s*!important)?\s*(?:;|$)/i.test(element.attr("style") || "") });
     groups.set(parent, group);

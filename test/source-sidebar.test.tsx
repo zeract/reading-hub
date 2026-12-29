@@ -20,9 +20,11 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 async function render(update: Partial<typeof props> = {}) { await act(async () => root.render(<SourceSidebar {...props} {...update} />)); }
 
-it("exposes only the current library or source, without archived sources", async () => {
-  await render();
-  expect(container.querySelector('[aria-current="page"]')?.textContent).toBe("全部内容");
+// 46656fd
+it.each([["all", "全部内容"], ["today", "今日"], ["unread", "未读"], ["favorite", "收藏"]] as const)("exposes only the current library %s or source, without archived sources", async (libraryView, label) => {
+  await render({ libraryView });
+  expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+  expect(container.querySelector('[aria-current="page"]')?.textContent).toMatch(new RegExp(`^${label}`));
   await render({ activeSourceId: sources[0].id });
   expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   expect(container.querySelector('[aria-current="page"] .source-title')?.textContent).toBe(sources[0].title);

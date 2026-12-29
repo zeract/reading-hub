@@ -7,12 +7,6 @@ import type { PendingPreview } from "../src/shared/ipc";
 import { stubDialogPlatform } from "./dialog-platform";
 
 stubDialogPlatform();
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 const preview = (token: string): PendingPreview => ({ token, probe: { title: token, url: `https://example.com/${token}`, kind: "rss", confidence: 1, requiresReview: false, preview: [] } });
 let root: Root;
 let container: HTMLDivElement;
@@ -29,9 +23,10 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 const save = () => container.querySelector<HTMLButtonElement>(".dialog-actions .primary")!;
 
-it("locks repeated clicks before React commits the disabled state", async () => {
-  const request = deferred(); confirm.mockReturnValue(request.promise);
-  await act(async () => { save().click(); save().click(); });
+// 1369266
+it.each([2, 3, 8])("locks %i clicks before React commits the disabled state", async count => {
+  const request = Promise.withResolvers<void>(); confirm.mockReturnValue(request.promise);
+  await act(async () => { for (let i = 0; i < count; i++) save().click(); });
   expect(confirm).toHaveBeenCalledOnce(); expect(save().disabled).toBe(true);
   expect(container.querySelector('[role="status"]')?.textContent).toContain("关闭窗口不会中止操作");
   await act(async () => request.resolve());
@@ -48,7 +43,7 @@ it("shows the current failure within the modal and permits retry", async () => {
 });
 
 it("clears an earlier error while the retry remains pending", async () => {
-  const request = deferred();
+  const request = Promise.withResolvers<void>();
   confirm.mockRejectedValueOnce(new Error("First failure")).mockReturnValueOnce(request.promise);
   await act(async () => save().click());
   await act(async () => save().click());
@@ -57,7 +52,7 @@ it("clears an earlier error while the retry remains pending", async () => {
 });
 
 it("allows closing a pending save without attempting another command", async () => {
-  const request = deferred(); confirm.mockReturnValue(request.promise);
+  const request = Promise.withResolvers<void>(); confirm.mockReturnValue(request.promise);
   await act(async () => save().click());
   const button = container.querySelector<HTMLButtonElement>(".dialog-actions button:not(.primary)")!;
   expect(button.textContent).toBe("关闭");
@@ -68,7 +63,7 @@ it("allows closing a pending save without attempting another command", async () 
 });
 
 it("does not expose an old failure or unlock a replacement confirmation", async () => {
-  const old = deferred(); const current = deferred();
+  const old = Promise.withResolvers<void>(); const current = Promise.withResolvers<void>();
   confirm.mockReturnValue(old.promise);
   await act(async () => save().click());
   const nextConfirm = vi.fn().mockReturnValue(current.promise);

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReaderView } from "../src/renderer/reader-view";
 import type { Entry, ReaderArticle } from "../src/shared/types";
+import { MAX_AI_ARTICLE_RAW_TEXT_LENGTH } from "../src/shared/ai-input";
 let root: Root;
 let container: HTMLDivElement;
 const card: Entry = { id: "one", sourceId: "source", url: "https://example.com/one", canonicalUrl: "https://example.com/one", title: "One", contentHash: "hash", read: false, favorite: false, createdAt: 1 };
@@ -390,9 +391,16 @@ it("shows a sole English alternative while hiding all other languages", async ()
   expect(language).toHaveBeenCalledWith(card.id, "https://example.com/en", expect.any(String), undefined);
 });
 
-it.each([false, true])("uses the saved rewrite for AI even when original loading fails: %s", async (offline) => {
+// 19cb351, ce8269f — both saved formats, with and without an original, including a split raw boundary.
+it.each([false, true].flatMap(offline => [false, true].map(structured => ({ offline, structured }))))(
+  "uses the active rewrite for AI (offline=$offline, structured=$structured)", async ({ offline, structured }) => {
   if (offline) read.mockRejectedValue(new Error("offline"));
-  const result = {markdown:"中文改写内容，与原文区分。",sourceTitle:"One",sourceUrl:card.url};
+  const text = "中文改写内容，与原文区分。";
+  const content = { version: 1, provenance: "rewrite", children: [
+    { type: "text", id: "N1", text: text.padEnd(MAX_AI_ARTICLE_RAW_TEXT_LENGTH - 1) },
+    { type: "text", id: "N2", text: "🧪" }
+  ] };
+  const result = { ...(structured ? { content } : { markdown: text }), sourceTitle: "One", sourceUrl: card.url };
   Object.assign(window.reader, {
     getArticleRewrite: vi.fn().mockResolvedValue({entryId:card.id,status:"complete",result}),
     listAiProviders: vi.fn().mockResolvedValue([{id:"deepseek",label:"DeepSeek",configured:true,model:"test"}]),
@@ -411,7 +419,7 @@ it.each([false, true])("uses the saved rewrite for AI even when original loading
     input.dispatchEvent(new Event("input",{bubbles:true}));
   });
   await act(async () => container.querySelector('form.ai-question')!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));
-  expect(window.reader.startAiStream).toHaveBeenCalledWith(expect.objectContaining({request:expect.objectContaining({article:expect.objectContaining({text:result.markdown})})}));
+  expect(window.reader.startAiStream).toHaveBeenCalledWith(expect.objectContaining({request:expect.objectContaining({article:expect.objectContaining({text})})}));
   await act(async () => container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[0].click());
   expect(container.querySelector('.reader-ai-panel')).toBeNull();
   expect(window.reader.cancelAiStream).toHaveBeenCalledTimes(1);

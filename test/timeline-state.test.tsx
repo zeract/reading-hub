@@ -24,19 +24,21 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 async function render(update: Partial<typeof props> = {}) { await act(async () => root.render(<Timeline {...props} {...update} />)); }
 
 
-it("labels the requested read transition and exposes the confirmed favorite state", async () => {
-  await render();
+// ccaafc0 — read and favorite are independent states.
+it.each([false, true])("labels read transitions with favorite inversion %s", async (invert) => {
+  const items = entries.map(entry => ({ ...entry, favorite: invert ? !entry.favorite : entry.favorite }));
+  await render({ entries: items });
   const cards = [...container.querySelectorAll(".entry-card")];
   for (const [index, card] of cards.entries()) {
     const read = [...card.querySelectorAll<HTMLButtonElement>(".entry-actions button")].find((button) => button.textContent?.startsWith("标为"))!;
     const favorite = card.querySelector<HTMLButtonElement>('[aria-label="收藏"]')!;
-    expect(read.textContent).toBe(entries[index].read ? "标为未读" : "标为已读");
+    expect(read.textContent).toBe(items[index].read ? "标为未读" : "标为已读");
     expect(card.querySelector(".entry-main")?.nextElementSibling).toBe(favorite);
-    expect(favorite.getAttribute("aria-pressed")).toBe(String(entries[index].favorite));
-    expect(favorite.title).toBe(entries[index].favorite ? "取消收藏" : "收藏");
+    expect(favorite.getAttribute("aria-pressed")).toBe(String(items[index].favorite));
+    expect(favorite.title).toBe(items[index].favorite ? "取消收藏" : "收藏");
     await act(async () => { read.click(); favorite.click(); });
-    expect(props.onUpdateEntry).toHaveBeenCalledWith(entries[index], "read", !entries[index].read);
-    expect(props.onUpdateEntry).toHaveBeenCalledWith(entries[index], "favorite", !entries[index].favorite);
+    expect(props.onUpdateEntry).toHaveBeenCalledWith(items[index], "read", !items[index].read);
+    expect(props.onUpdateEntry).toHaveBeenCalledWith(items[index], "favorite", !items[index].favorite);
     expect(props.onOpenEntry).not.toHaveBeenCalled();
   }
 });
@@ -167,14 +169,19 @@ it("marks only the favorite counter as stale and restores its confirmed value", 
 });
 
 
-it.each(["composition", "claimed"])("preserves a search draft when Escape belongs to %s", async (owner) => {
+// 2a5bfbc — only an unclaimed Escape outside composition clears the draft.
+it.each(Array.from({ length: 8 }, (_, i) => ({
+  key: i & 1 ? "Escape" : "ArrowLeft", isComposing: Boolean(i & 2), claimed: Boolean(i & 4)
+})))("routes $key during composition=$isComposing, claimed=$claimed", async ({ key, isComposing, claimed }) => {
   await render({ entrySearch: "中文草稿" });
   const input = container.querySelector<HTMLInputElement>(".entry-search input")!;
-  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: owner === "composition" });
-  if (owner === "claimed") event.preventDefault();
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, isComposing });
+  if (claimed) event.preventDefault();
   await act(async () => input.dispatchEvent(event));
-  expect(props.onEntrySearchChange).not.toHaveBeenCalled();
-  expect(input.value).toBe("中文草稿");
+  const clears = key === "Escape" && !claimed && !isComposing;
+  expect(vi.mocked(props.onEntrySearchChange).mock.calls).toEqual(clears ? [[""]] : []);
+  expect(event.defaultPrevented).toBe(claimed || clears);
+  if (!clears) expect(input.value).toBe("中文草稿");
 });
 
 it("claims Escape when clearing search so a window-level dismiss handler cannot also act", async () => {

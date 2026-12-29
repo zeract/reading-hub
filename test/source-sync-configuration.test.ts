@@ -39,12 +39,13 @@ describe("source configuration and active synchronization", () => {
     } finally { calls[0]?.resolve(outcome); await pending; await sync.close(); db.close(); }
   });
 
-  it("preserves an active refresh when the existing subscription is reaffirmed", async () => {
+  // 769267f 081f6af
+  it.each([1, 2, 5])("preserves an active refresh when the subscription is reaffirmed %i times", async count => {
     const { db, source, calls, sync, service, outcome } = fixture();
     const pending = sync.syncSource(source.id).catch((error) => error);
     try {
       await vi.waitFor(() => expect(calls).toHaveLength(1));
-      await service.setSubscribed(source.id, true);
+      for (let i = 0; i < count; i++) await service.setSubscribed(source.id, true);
       expect(calls[0].context.signal?.aborted).toBe(false);
       calls[0].resolve(outcome);
       expect((await pending).inserted).toBe(1);

@@ -40,16 +40,20 @@ async function openSettings() {
   await act(async () => container.querySelector(".source-filter")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
 }
 
-it.each([true])("keeps a committed subscription change successful when list recovery fails (subscribed=%s)", async (subscribed) => {
-  source.subscribed = subscribed;
-  await click('[aria-label="重新载入收件箱"]');
+// 0c0b208 7121b66 — fail each operation in the post-command snapshot,
+// including the revision read that precedes the three parallel reads.
+const snapshotReads = ["getLibraryRevision", "listSources", "listEntryPage", "getLibraryCounts"] as const;
+function failNextRead(read: typeof snapshotReads[number]) {
+  vi.mocked(window.reader[read]).mockRejectedValueOnce(new Error("Synthetic list failure"));
+}
+
+it.each(snapshotReads)("keeps a committed unsubscribe successful when %s fails", async read => {
   await openSettings();
-  pages.mockRejectedValue(new Error("Synthetic list failure"));
-  await clickText(subscribed ? "取消订阅" : "重新订阅");
-  expect(source.subscribed).toBe(!subscribed);
+  failNextRead(read);
+  await clickText("取消订阅");
+  expect(source.subscribed).toBe(false);
   expect(container.querySelector(".source-settings-form")).toBeNull();
   expect(container.querySelector(".notice")?.textContent).toContain("Synthetic list failure");
-  pages.mockResolvedValue({ entries: [] });
   await click('[aria-label="重新载入收件箱"]');
   expect(window.reader.deleteSource).toHaveBeenCalledExactlyOnceWith(source.id);
   expect(container.querySelector(".archived-sources")).toBeNull();
@@ -68,15 +72,14 @@ it("keeps a failed subscription change in its dialog for retry", async () => {
   expect(window.reader.deleteSource).toHaveBeenCalledTimes(2);
 });
 
-it("returns import counts even when the subsequent library read fails", async () => {
+it.each(snapshotReads)("returns import counts even when the subsequent %s fails", async read => {
   await click('[aria-label="添加来源"]');
-  pages.mockRejectedValue(new Error("Synthetic list failure"));
+  failNextRead(read);
   await clickText("导入 OPML…");
   expect(container.querySelector(".connector-form [role=status]")?.textContent).toBe("已导入 2 个 Feed；1 个已存在；跳过 1 个。");
   expect(container.querySelector(".connector-form [role=alert]")).toBeNull();
   expect(container.querySelector(".notice")?.textContent).toContain("Synthetic list failure");
   await click('.dialog [aria-label="关闭"]');
-  pages.mockResolvedValue({ entries: [] });
   await click('[aria-label="重新载入收件箱"]');
   expect(window.reader.importOpml).toHaveBeenCalledTimes(1);
 });
@@ -93,48 +96,48 @@ it.each(["cancelled", "failed"])("does not reload after an import is %s", async 
   else expect(container.querySelector(".connector-form [role=alert]")).toBeNull();
 });
 
-it("does not report a completed source refresh as failed or silently repeat a failed list read", async () => {
+it.each(snapshotReads)("does not repeat a completed source refresh or the failed %s", async read => {
   await openSettings();
-  const reads = pages.mock.calls.length;
-  pages.mockRejectedValue(new Error("Synthetic list failure"));
+  const reads = vi.mocked(window.reader[read]).mock.calls.length;
+  failNextRead(read);
   await clickText("立即刷新");
   expect(container.querySelector(".source-settings-form [role=alert]")).toBeNull();
-  expect(pages).toHaveBeenCalledTimes(reads + 1);
+  expect(window.reader[read]).toHaveBeenCalledTimes(reads + 1);
   expect(container.querySelector(".notice")?.textContent).toContain("Synthetic list failure");
   await click('.dialog [aria-label="关闭"]');
-  pages.mockResolvedValue({ entries: [] });
   await click('[aria-label="重新载入收件箱"]');
   expect(window.reader.refreshSource).toHaveBeenCalledExactlyOnceWith(source.id);
 });
 
-it("keeps the actual refresh error when reading its updated source state also fails", async () => {
+it.each(snapshotReads)("keeps the actual refresh error when %s also fails", async read => {
   await openSettings();
   vi.mocked(window.reader.refreshSource).mockRejectedValueOnce(new Error("Synthetic refresh failure"));
-  pages.mockRejectedValue(new Error("Synthetic list failure"));
-  const reads = pages.mock.calls.length;
+  failNextRead(read);
+  const reads = vi.mocked(window.reader[read]).mock.calls.length;
   await clickText("立即刷新");
   expect(container.querySelector(".source-settings-form [role=alert]")?.textContent).toBe("Synthetic refresh failure");
-  expect(pages).toHaveBeenCalledTimes(reads + 1);
-  pages.mockResolvedValue({ entries: [] });
+  expect(window.reader[read]).toHaveBeenCalledTimes(reads + 1);
   await clickText("立即刷新");
   expect(container.querySelector(".source-settings-form [role=alert]")).toBeNull();
   expect(window.reader.refreshSource).toHaveBeenCalledTimes(2);
 });
 
-it("finishes a saved scope after its successful refresh even if list recovery fails", async () => {
-  vi.mocked(window.reader.getSourceCollectionSettings).mockResolvedValueOnce({
-    scope: { facetSelections: [], history: { mode: "none" } },
-    facets: [{ scheme: "fixture", key: "science", label: "Science", sourceId: source.id, entryCount: 1 }]
-  });
-  await openSettings();
-  await click('.facet-option input');
-  pages.mockRejectedValue(new Error("Synthetic list failure"));
-  await act(async () => container.querySelector(".source-settings-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-  expect(window.reader.updateSourceCollectionScope).toHaveBeenCalledTimes(1);
-  expect(container.querySelector(".source-settings-form")).toBeNull();
-  expect(container.querySelector(".notice")?.textContent).toContain("Synthetic list failure");
-  pages.mockResolvedValue({ entries: [] });
-  await click('[aria-label="重新载入收件箱"]');
-  expect(window.reader.updateSourceCollectionScope).toHaveBeenCalledTimes(1);
-  expect(window.reader.refreshSource).toHaveBeenCalledTimes(1);
-});
+it.each(snapshotReads.flatMap(read => [true, false].map(recover => ({ read, recover }))))(
+  "finishes a saved scope after $read fails during refresh (recovered on close=$recover)", async ({ read, recover }) => {
+    vi.mocked(window.reader.getSourceCollectionSettings).mockResolvedValueOnce({
+      scope: { facetSelections: [], history: { mode: "none" } },
+      facets: [{ scheme: "fixture", key: "science", label: "Science", sourceId: source.id, entryCount: 1 }]
+    });
+    await openSettings();
+    await click('.facet-option input');
+    failNextRead(read);
+    if (!recover) failNextRead(read);
+    await act(async () => container.querySelector(".source-settings-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(window.reader.updateSourceCollectionScope).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".source-settings-form")).toBeNull();
+    expect(container.querySelector(".notice")?.textContent).toContain(recover ? "已检查" : "Synthetic list failure");
+    await click('[aria-label="重新载入收件箱"]');
+    expect(window.reader.updateSourceCollectionScope).toHaveBeenCalledTimes(1);
+    expect(window.reader.refreshSource).toHaveBeenCalledTimes(1);
+  }
+);

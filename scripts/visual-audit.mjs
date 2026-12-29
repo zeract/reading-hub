@@ -204,7 +204,19 @@ async function auditViewport(window, viewport, mathJaxSvg) {
           titleFontSize: Number.parseFloat(getComputedStyle(title).fontSize),
           titleLineHeight: Number.parseFloat(getComputedStyle(title).lineHeight),
           bodyFontSize: Number.parseFloat(getComputedStyle(body).fontSize),
-          bodyLineHeight: Number.parseFloat(getComputedStyle(body).lineHeight)
+          bodyLineHeight: Number.parseFloat(getComputedStyle(body).lineHeight),
+          // 01d5392 — cover every supported 5% step at each window size.
+          scales: (() => {
+            const style = document.querySelector('.reader-view').style;
+            const initial = style.getPropertyValue('--reader-font-scale');
+            try {
+              return Array.from({length: 9}, (_, i) => {
+                const factor = (85 + 5 * i) / 100;
+                style.setProperty('--reader-font-scale', String(factor));
+                return { factor, title: parseFloat(getComputedStyle(title).fontSize), body: parseFloat(getComputedStyle(body).fontSize) };
+              });
+            } finally { style.setProperty('--reader-font-scale', initial); }
+          })()
         } : undefined;
       })(),
       timelineSummary: (() => {
@@ -390,6 +402,36 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         shell?.classList.remove('shell--fullscreen');
         return { controls: controls.map((control) => ({ left: control.left, right: control.right, top: control.top, bottom: control.bottom })) };
       })(),
+      // d535a17 ca550cd — long labels must leave the status indicator
+      // and notice controls reachable, even for single unbroken words.
+      longLabels: (() => {
+        const row = document.querySelector('.source-filter');
+        const title = row.querySelector('.source-title');
+        const original = title.textContent;
+        const status = document.createElement('span');
+        status.className = 'source-health-indicator';
+        status.textContent = '•';
+        row.append(status);
+        const notice = document.createElement('div');
+        notice.className = 'notice';
+        notice.innerHTML = '<p class="notice-message" role="status" tabindex="0"></p><button class="notice-close">×</button><div class="notice-actions"><button class="action-button">撤销删除</button></div>';
+        document.querySelector('.timeline').append(notice);
+        try {
+          const message = notice.querySelector('.notice-message');
+          return ['来源', 'long_name_', '🔎'].every(token => {
+            title.textContent = message.textContent = token.repeat(512);
+            const bounds = notice.getBoundingClientRect();
+            const close = notice.querySelector('.notice-close').getBoundingClientRect();
+            const undo = notice.querySelector('.action-button').getBoundingClientRect();
+            const dot = status.getBoundingClientRect();
+            return title.scrollWidth > title.clientWidth && title.getBoundingClientRect().right <= dot.left
+              && dot.width > 0 && dot.right <= row.getBoundingClientRect().right
+              && message.scrollHeight > message.clientHeight && message.scrollWidth <= message.clientWidth + 1
+              && message.getBoundingClientRect().right <= close.left && close.right <= bounds.right
+              && message.getBoundingClientRect().bottom <= undo.top && undo.bottom <= bounds.bottom;
+          });
+        } finally { title.textContent = original; status.remove(); notice.remove(); }
+      })(),
       sourceList: (() => {
         const row = document.querySelector('.source-filter')?.getBoundingClientRect();
         const sourceTitle = document.querySelector('.source-title');
@@ -530,6 +572,11 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   if (!type?.codeScroll || type.codeBackground !== "rgb(247, 247, 247)") failures.push("超宽代码未在浅色代码块内独立滚动");
   if (!type || !matchesPixels(type.titleFontSize, titleSize) || !matchesPixels(type.titleLineHeight, titleSize * 1.38)
     || !matchesPixels(type.bodyFontSize, bodySize) || !matchesPixels(type.bodyLineHeight, bodySize * leading)) failures.push("阅读器标题或正文字号、行高与当前栏宽和偏好不符");
+  for (const sample of type?.scales ?? []) {
+    if (!matchesPixels(sample.title, titleSize * sample.factor / scale) || !matchesPixels(sample.body, bodySize * sample.factor / scale)) {
+      failures.push(`标题和正文未同步缩放到 ${Math.round(sample.factor * 100)}%`);
+    }
+  }
   if (!geometry.timelineSummary || geometry.timelineSummary.right > geometry.timelineSummary.copyRight + 1 || Math.abs(geometry.timelineSummary.height - 2 * geometry.timelineSummary.lineHeight) > 1 || geometry.timelineSummary.scrollHeight <= geometry.timelineSummary.clientHeight) {
     failures.push("时间线摘要没有在卡片宽度内截断为两行");
   }
@@ -583,12 +630,16 @@ async function auditViewport(window, viewport, mathJaxSvg) {
   if (!geometry.titlebar || geometry.titlebar.height < 40 || geometry.titlebar.controls.some((control) => control.left < geometry.titlebar.left - 1 || control.right > geometry.titlebar.right + 1 || control.top < 0 || control.bottom > geometry.titlebar.height + 1)) {
     failures.push("应用顶部导航没有保持在标题栏内");
   }
-  const titlebarControlCenter = geometry.titlebar?.controls[0] ? (geometry.titlebar.controls[0].top + geometry.titlebar.controls[0].bottom) / 2 : 0;
-  const fullscreenControlCenter = geometry.fullscreenTitlebar?.controls[0] ? (geometry.fullscreenTitlebar.controls[0].top + geometry.fullscreenTitlebar.controls[0].bottom) / 2 : 0;
-  if (!geometry.titlebar || !geometry.fullscreenTitlebar || Math.abs((geometry.titlebar.controls[0]?.left || 0) - 96) > 1 || Math.abs(titlebarControlCenter - 20) > 1 || Math.abs((geometry.fullscreenTitlebar.controls[0]?.left || 0) - 16) > 1 || Math.abs(fullscreenControlCenter - geometry.titlebar.height / 2) > 1) {
-    failures.push("全屏时顶部按钮没有随 macOS 交通灯隐藏而左移");
+  // 93114a8 — every titlebar action has the same target and vertical center.
+  for (const [bar, inset, center] of [[geometry.titlebar, 96, 20], [geometry.fullscreenTitlebar, 16, geometry.titlebar?.height / 2]]) {
+    if (!bar?.controls.length || Math.abs(bar.controls[0].left - inset) > 1 || bar.controls.some(control =>
+      Math.abs((control.top + control.bottom) / 2 - center) > 1 ||
+      !matchesPixels(control.right - control.left, 34) || !matchesPixels(control.bottom - control.top, 34))) {
+      failures.push(`标题栏按钮尺寸或对齐异常（左边距 ${inset}px）`);
+    }
   }
   if (!geometry.sourceList || geometry.sourceList.rowHeight > 40 || geometry.sourceList.titleHeight > 21 || Math.abs(geometry.sourceList.icon.width - 18) > 1 || Math.abs(geometry.sourceList.folder.width - 13) > 1 || Math.abs(geometry.sourceList.sourceFontSize - geometry.sourceList.groupFontSize) > .1 || Math.abs(geometry.sourceList.libraryFontSize - geometry.sourceList.groupFontSize) > .1 || geometry.sourceList.libraryHeadingBottom > geometry.sourceList.libraryFilterTop + 1 || geometry.sourceList.sourceHeadingTop - geometry.sourceList.libraryNavBottom > 14) failures.push("来源列表的图标、字号层级或阅读分类间距异常");
+  if (!geometry.longLabels) failures.push("长来源名称或长通知遮挡状态、关闭或撤销控件");
   const theme = geometry.theme;
   const white = "rgb(255, 255, 255)";
   if (!theme || theme.accent !== "#111" || theme.readDot !== "rgba(0, 0, 0, 0)" || theme.unreadDot !== "rgb(17, 17, 17)" || !theme.underline?.includes("0.0666667 0.0666667 0.0666667")

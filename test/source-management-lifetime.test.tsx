@@ -9,12 +9,6 @@ import { stubDialogPlatform } from "./dialog-platform";
 stubDialogPlatform();
 const source = { id: "fixture", title: "Fixture", url: "https://example.com", kind: "generic", pollingEnabled: true, status: "active" } as Source;
 const detected: CalibrationResult = { title: source.title, url: source.url, candidates: [{ label: "Fixture cards", confidence: 0.9, rule: { version: 1, itemRootSelector: "article" }, preview: [] }] };
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 let root: Root;
 let container: HTMLDivElement;
 let api: {
@@ -58,14 +52,18 @@ describe("source management request lifetime", () => {
     await act(async () => container.querySelector<HTMLInputElement>('.facet-option input')!.click());
   }
 
-  it("retries a failed post-save refresh without repeating the persisted scope change", async () => {
-    refresh.mockRejectedValueOnce(new Error("Refresh failed")); await changeScope();
-    await act(async () => submit());
+  // 413cdd3
+  it.each([1, 2, 5])("retries %i failed refreshes without repeating the persisted scope change", async failures => {
+    await changeScope();
+    for (let i = 0; i < failures; i++) {
+      refresh.mockRejectedValueOnce(new Error("Refresh failed"));
+      await act(async () => submit());
+    }
     expect(saved).not.toHaveBeenCalled(); expect(container.querySelector('.error')?.textContent).toBe("Refresh failed");
     expect(container.querySelector('[role=status]')?.textContent).toContain("收集范围已保存，刷新尚未完成");
     expect(api.updateSourceCollectionScope).toHaveBeenCalledOnce();
     await act(async () => submit());
-    expect(refresh).toHaveBeenCalledTimes(2); expect(saved).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledTimes(failures + 1); expect(saved).toHaveBeenCalledOnce();
     expect(api.updateSourceCollectionScope).toHaveBeenCalledOnce();
     expect(container.querySelector('[role=status]')).toBeNull();
   });
@@ -87,10 +85,11 @@ describe("source management request lifetime", () => {
     expect(refresh).toHaveBeenCalledOnce(); expect(saved).toHaveBeenCalledOnce();
   });
 
-  it("excludes a second settings save and refresh in the same event batch", async () => {
-    const pending = deferred<void>(); api.updateSourceSettings.mockReturnValue(pending.promise);
+  // c64e9f8
+  it.each([2, 3, 8])("excludes concurrent refreshes and coalesces %i settings saves", async count => {
+    const pending = Promise.withResolvers<void>(); api.updateSourceSettings.mockReturnValue(pending.promise);
     await mount("settings");
-    await act(async () => { submit(); submit(); button("立即刷新").click(); });
+    await act(async () => { for (let i = 0; i < count; i++) submit(); button("立即刷新").click(); });
     expect(api.updateSourceSettings).toHaveBeenCalledOnce(); expect(refresh).not.toHaveBeenCalled();
     expect(container.querySelector<HTMLInputElement>('.source-settings-body > label input')!.disabled).toBe(true);
     expect(container.querySelector('.dialog-actions .primary')?.textContent).toBe("正在处理…");
@@ -98,7 +97,7 @@ describe("source management request lifetime", () => {
   });
 
   it("excludes settings save while a refresh has started", async () => {
-    const pending = deferred<void>(); refresh.mockReturnValue(pending.promise);
+    const pending = Promise.withResolvers<void>(); refresh.mockReturnValue(pending.promise);
     await mount("settings");
     await act(async () => { button("立即刷新").click(); submit(); });
     expect(api.updateSourceSettings).not.toHaveBeenCalled();
@@ -115,7 +114,7 @@ describe("source management request lifetime", () => {
   });
 
   it("saves an accepted rule once and excludes concurrent redetection", async () => {
-    const pending = deferred<void>(); api.updateRule.mockReturnValue(pending.promise);
+    const pending = Promise.withResolvers<void>(); api.updateRule.mockReturnValue(pending.promise);
     await mount("calibration");
     await act(async () => { button("这组内容是正确的").click(); button("这组内容是正确的").click(); button("重新自动检测").click(); });
     expect(api.updateRule).toHaveBeenCalledOnce(); expect(api.calibrateSource).toHaveBeenCalledOnce();
@@ -140,15 +139,19 @@ describe("source management request lifetime", () => {
     await act(async () => button("这组内容是正确的").click()); expect(saved).toHaveBeenCalledOnce();
   });
 
-  it("retries a failed calibration refresh without resetting collected content again", async () => {
-    api.refreshSource.mockRejectedValueOnce(new Error("Refresh failed")); await mount("calibration");
-    await act(async () => button("这组内容是正确的").click());
+  // 57e5a13
+  it.each([1, 2, 5])("retries %i failed calibration refreshes without resetting content again", async failures => {
+    await mount("calibration");
+    for (let i = 0; i < failures; i++) {
+      api.refreshSource.mockRejectedValueOnce(new Error("Refresh failed"));
+      await act(async () => button(i ? "重试刷新" : "这组内容是正确的").click());
+    }
     expect(container.querySelector('[role="status"]')?.textContent).toContain("规则已保存，来源刷新尚未完成");
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("Refresh failed");
     expect(button("这组内容是正确的").disabled).toBe(true);
     expect(button("重新自动检测").disabled).toBe(true);
     await act(async () => button("重试刷新").click());
-    expect(api.updateRule).toHaveBeenCalledOnce(); expect(api.refreshSource).toHaveBeenCalledTimes(2);
+    expect(api.updateRule).toHaveBeenCalledOnce(); expect(api.refreshSource).toHaveBeenCalledTimes(failures + 1);
     expect(saved).toHaveBeenCalledOnce(); expect(container.querySelector('[role="status"]')).toBeNull();
   });
 
@@ -166,7 +169,7 @@ describe("source management request lifetime", () => {
     await mount("calibration"); await act(async () => button("这组内容是正确的").click());
     await act(async () => button("重试刷新").click());
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("Second failure");
-    const pending = deferred<void>(); api.refreshSource.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<void>(); api.refreshSource.mockReturnValueOnce(pending.promise);
     await act(async () => { button("重试刷新").click(); button("重试刷新").click(); });
     expect(api.refreshSource).toHaveBeenCalledTimes(3); expect(api.updateRule).toHaveBeenCalledOnce();
     expect(button("重试刷新").disabled).toBe(true);
@@ -176,7 +179,7 @@ describe("source management request lifetime", () => {
   it("does not leak a closed calibration recovery into a replacement session", async () => {
     api.refreshSource.mockRejectedValueOnce(new Error("Refresh failed")); await mount("calibration");
     await act(async () => button("这组内容是正确的").click());
-    const pending = deferred<void>(); api.refreshSource.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<void>(); api.refreshSource.mockReturnValueOnce(pending.promise);
     await act(async () => button("重试刷新").click());
     await mount("calibration", "replacement");
     await act(async () => pending.resolve());
@@ -185,7 +188,7 @@ describe("source management request lifetime", () => {
   });
 
   it("does not publish a closed detection into a new calibration session", async () => {
-    const pending = deferred<CalibrationResult>(); api.calibrateSource.mockReturnValueOnce(pending.promise);
+    const pending = Promise.withResolvers<CalibrationResult>(); api.calibrateSource.mockReturnValueOnce(pending.promise);
     await mount("calibration"); await mount("calibration", "replacement");
     await act(async () => pending.resolve({ ...detected, candidates: [], message: "Obsolete detection" }));
     expect(container.querySelector(".calibration-candidate")).not.toBeNull();
@@ -193,7 +196,7 @@ describe("source management request lifetime", () => {
   });
 
   it.each(["settings", "calibration"] as const)("finishes an authorized %s write after closing", async (mode) => {
-    const pending = deferred<void>();
+    const pending = Promise.withResolvers<void>();
     (mode === "settings" ? api.updateSourceSettings : api.updateRule).mockReturnValue(pending.promise);
     await mount(mode);
     await act(async () => mode === "settings" ? submit() : button("这组内容是正确的").click());
@@ -206,7 +209,7 @@ describe("source management request lifetime", () => {
 describe("collection settings discovery", () => {
   const collection: SourceCollectionSettings = { scope: { facetSelections: [{ scheme: "fixture", key: "saved", label: "Saved category" }], history: { mode: "none" } }, facets: [] };
   it("keeps operation errors independent of a late initial discovery failure", async () => {
-    const read = deferred<SourceCollectionSettings>(); api.getSourceCollectionSettings.mockReturnValueOnce(read.promise);
+    const read = Promise.withResolvers<SourceCollectionSettings>(); api.getSourceCollectionSettings.mockReturnValueOnce(read.promise);
     refresh.mockRejectedValueOnce(new Error("Synthetic refresh failure"));
     await mount("settings");
     expect(container.querySelector('.source-collection-load [role="status"]')?.textContent).toContain("正在读取");
@@ -218,7 +221,8 @@ describe("collection settings discovery", () => {
     await act(async () => button("立即刷新").click());
     expect(container.querySelector('.source-collection-load [role="alert"]')?.textContent).toContain("Synthetic collection failure");
   });
-  it("retries discovery once per pending request without overwriting metadata drafts or writing scope", async () => {
+  // d5f4cff
+  it.each([2, 3, 6])("coalesces %i discovery retries without overwriting metadata drafts or writing scope", async count => {
     api.getSourceCollectionSettings.mockRejectedValueOnce(new Error("Synthetic collection failure"));
     await mount("settings");
     await act(async () => {
@@ -226,8 +230,8 @@ describe("collection settings discovery", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Edited title");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const read = deferred<SourceCollectionSettings>(); api.getSourceCollectionSettings.mockReturnValueOnce(read.promise);
-    await act(async () => { const retry = button("重新读取范围"); retry.click(); retry.click(); });
+    const read = Promise.withResolvers<SourceCollectionSettings>(); api.getSourceCollectionSettings.mockReturnValueOnce(read.promise);
+    await act(async () => { const retry = button("重新读取范围"); for (let i = 0; i < count; i++) retry.click(); });
     expect(api.getSourceCollectionSettings).toHaveBeenCalledTimes(2);
     await act(async () => read.resolve(collection));
     expect(container.querySelector('.source-collection-load')).toBeNull();
@@ -251,7 +255,7 @@ describe("collection settings discovery", () => {
   it("ignores a pending retry after the settings session is replaced", async () => {
     api.getSourceCollectionSettings.mockRejectedValueOnce(new Error("Synthetic collection failure"));
     await mount("settings");
-    const read = deferred<SourceCollectionSettings>(); api.getSourceCollectionSettings.mockReturnValueOnce(read.promise);
+    const read = Promise.withResolvers<SourceCollectionSettings>(); api.getSourceCollectionSettings.mockReturnValueOnce(read.promise);
     await act(async () => button("重新读取范围").click());
     await mount("settings", "replacement");
     await act(async () => read.resolve(collection));
@@ -259,7 +263,7 @@ describe("collection settings discovery", () => {
     expect(container.querySelector('.source-collection-load')).toBeNull();
   });
   it("ignores the first discovery after StrictMode restarts the effect", async () => {
-    const old = deferred<SourceCollectionSettings>();
+    const old = Promise.withResolvers<SourceCollectionSettings>();
     api.getSourceCollectionSettings.mockReturnValueOnce(old.promise).mockResolvedValueOnce(collection);
     await act(async () => root.render(<StrictMode><SourceSettingsDialog source={source} onClose={() => undefined} onSaved={saved} onRefresh={refresh} onCalibrate={() => undefined} onDelete={async () => undefined} onReconnectZhihu={async () => undefined} /></StrictMode>));
     await act(async () => old.reject(new Error("Obsolete discovery failure")));

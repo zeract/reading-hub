@@ -31,15 +31,24 @@ it("deduplicates refreshes, isolates callers, preserves cache on failure and ret
   expect((await cache.list("codex-cli", true, async () => [model])).stale).toBe(false);
   await cache.close();
 });
-it("does not revive invalidated catalogs when a previous account's request finishes late", async () => {
-  const cache = new AiModelCatalogCache();
-  const pending = deferred<typeof model[]>();
-  const old = cache.list("openai", true, () => pending.promise);
-  cache.invalidate("openai");
-  await cache.list("openai", true, async () => [{ id: "new-account", label: "New" }]);
-  pending.resolve([model]); await old;
-  expect((await cache.list("openai", false, async () => [])).models[0].id).toBe("new-account");
-  await cache.close();
+// f087998 — all completion orders across three consecutive discovery generations.
+it.each(["openai", "deepseek", "codex-cli"] as const)("never revives an invalidated %s catalog", async provider => {
+  for (const first of [0, 1, 2]) for (const second of [0, 1, 2].filter(i => i !== first)) {
+    const cache = new AiModelCatalogCache();
+    const loads = Array.from({ length: 3 }, () => deferred<typeof model[]>());
+    const pending = loads.map(load => {
+      cache.invalidate(provider);
+      return cache.list(provider, true, () => load.promise);
+    });
+    for (const i of [first, second, 3 - first - second]) {
+      loads[i].resolve([{ ...model, id: "v" + i }]);
+      const result = await pending[i];
+      expect(result.models.map(m => m.id)).toEqual(i === 2 ? ["v2"] : []);
+      result.models.length = 0;
+    }
+    expect((await cache.list(provider, false, async () => [])).models.map(m => m.id)).toEqual(["v2"]);
+    await cache.close();
+  }
 });
 it("cancels a stuck catalog on shutdown and rejects new discovery", async () => {
   const cache = new AiModelCatalogCache();

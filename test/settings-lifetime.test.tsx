@@ -49,9 +49,10 @@ function submit() { container.querySelector("form")!.dispatchEvent(new Event("su
 const selected = () => container.querySelector<HTMLSelectElement>(".settings-ai-form select")!.value;
 
 describe("AI settings request lifetime", () => {
-  it("keeps a draft intact when selecting a provider instead of rediscovering saved settings", async () => {
+  // c31857e — all providers with editable models keep the draft through incidental discovery.
+  it.each(providers.filter(p => p.requiresApiKey))("keeps the $id draft without rediscovering saved settings", async ({ id }) => {
     const discovery = deferred<AiProviderSettings[]>(); list.mockReturnValue(discovery.promise);
-    await select("openai"); await editModel("draft-model");
+    await select(id); await editModel("draft-model");
     await act(async () => discovery.resolve(providers));
     expect(container.querySelector<HTMLInputElement>('.settings-ai-form input:not([type="password"])')!.value).toBe("draft-model");
     expect(list).toHaveBeenCalledTimes(1);
@@ -99,7 +100,8 @@ describe("AI settings request lifetime", () => {
     await act(async () => operation.resolve());
   });
 
-  it("retries only discovery after a committed save fails to refresh", async () => {
+  // 342c8b1 — a bounded sequence of failed refreshes never resubmits the saved configuration.
+  it.each([1, 2, 3])("retries only discovery after %i failed refreshes following a save", async failures => {
     const refresh = deferred<AiProviderSettings[]>(); list.mockReturnValueOnce(refresh.promise);
     await act(async () => submit());
     await act(async () => submit());
@@ -109,6 +111,11 @@ describe("AI settings request lifetime", () => {
     expect(container.querySelector(".ai-provider-feedback")?.textContent).toContain("设置操作已完成");
     expect(container.querySelector(".ai-provider-feedback")?.textContent).toContain("Synthetic refresh failure");
     expect(container.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(true);
+    for (let i = 1; i < failures; i++) {
+      list.mockRejectedValueOnce(new Error("Synthetic refresh failure"));
+      await act(async () => container.querySelector<HTMLButtonElement>(".ai-provider-feedback button")!.click());
+      expect(container.querySelector(".ai-provider-feedback")?.textContent).toContain("设置操作已完成");
+    }
     await act(async () => submit());
     expect(configure).toHaveBeenCalledTimes(1);
     await act(async () => container.querySelector<HTMLButtonElement>(".ai-provider-feedback button")!.click());

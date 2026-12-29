@@ -64,11 +64,16 @@ describe("Zhihu follow session windows", () => {
 });
 
 describe("Zhihu session navigation policy", () => {
-  it.each(["will-navigate", "will-redirect"])("keeps %s within valid Zhihu web destinations", async (name) => {
+  // e4b5cd6 2b3b97f
+  it.each(["will-navigate", "will-redirect"].flatMap(name => [false, true].map(show => [name, show] as const)))(
+    "keeps %s within valid Zhihu destinations (interactive: %s)", async (name, show) => {
     const connector = new ZhihuFollowConnector();
     const creator = connector as unknown as { createWindow(show: boolean): Promise<typeof electron.windows[number]> };
-    const window = await creator.createWindow(false);
+    const window = await creator.createWindow(show);
     try {
+      expect(window.options.show).toBe(show);
+      expect(window.options.focusable).toBe(show ? undefined : false);
+      expect(window.options.skipTaskbar).toBe(show ? undefined : true);
       const listener = window.webContents.on.mock.calls.find(([event]) => event === name)?.[1];
       expect(listener).toBeTypeOf("function");
       for (const url of ["https://example.com/", "https://zhihu.com.example.com/", "ftp://www.zhihu.com/file", "https://user:fixture@www.zhihu.com/"]) {

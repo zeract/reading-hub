@@ -46,10 +46,6 @@ export class ConnectorRegistry {
   has(id: ConnectorId): boolean {
     return this.adapters.has(id);
   }
-
-  manifests(): ConnectorManifest[] {
-    return [...this.adapters.values()].map((adapter) => adapter.manifest);
-  }
 }
 
 export function builtInManifest(

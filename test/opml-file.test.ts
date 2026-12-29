@@ -51,9 +51,10 @@ describe("bounded OPML file reading", () => {
     expect(hooks.handles[0].close).toHaveBeenCalledTimes(1);
   });
 
-  it.each([2_000_000, 2_000_001])("enforces the file size boundary at %i bytes", async (size) => {
+  // 0f68eb4
+  it.each([-65_536, -1, 0, 1, 65_536].map(offset => 2_000_000 + offset))("enforces the file size boundary at %i bytes", async (size) => {
     await writeFile(path, "x".repeat(size));
-    if (size === 2_000_000) expect((await readOpmlFile(path)).length).toBe(size);
+    if (size <= 2_000_000) expect((await readOpmlFile(path)).length).toBe(size);
     else await expect(readOpmlFile(path)).rejects.toThrow("2 MB");
     expect(hooks.handles[0].close).toHaveBeenCalledTimes(1);
   });

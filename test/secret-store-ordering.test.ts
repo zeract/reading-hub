@@ -13,18 +13,21 @@ beforeEach(() => {
   keychain.deletePassword.mockImplementation(async (_service, key) => values.delete(key));
 });
 
-it.each(["zhihu", "connector"])("preserves the latest %s write when the earlier native write is slow", async (kind) => {
+// fda641e
+it.each(["zhihu", "connector"].flatMap(kind => [0, 1, 8].map(n => [kind, n] as const)))(
+  "preserves the latest %s write across %i queued overwrites", async (kind, n) => {
   const store = new SecretStore();
   const gate = deferred();
   keychain.setPassword.mockImplementationOnce(async (_service, key, value) => { await gate.promise; values.set(key, value); });
   const write = (value: string) => kind === "zhihu" ? store.setZhihuAccessSecret(value) : store.setConnectorSecret("fixture", "account", value);
   const read = () => kind === "zhihu" ? store.getZhihuAccessSecret() : store.getConnectorSecret("fixture:account");
   const first = write("fixture-old");
+  const middle = Array.from({ length: n }, (_, i) => write("fixture-" + i));
   const second = write("fixture-new");
   try {
     await vi.waitFor(() => expect(keychain.setPassword).toHaveBeenCalled());
     expect(keychain.setPassword).toHaveBeenCalledTimes(1);
-  } finally { gate.resolve(); await Promise.allSettled([first, second]); }
+  } finally { gate.resolve(); await Promise.all([first, ...middle, second]); }
   expect(await read()).toBe("fixture-new");
 });
 

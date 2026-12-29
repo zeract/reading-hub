@@ -75,7 +75,8 @@ describe("application service acquisition", () => {
     } finally { if (services) await services.close(); rmSync(directory, { recursive: true, force: true }); }
   });
 
-  it.each(["resumeLegacyAutoPausedSources", "beginLibrarySession"] as const)("closes its database if %s fails before ownership is returned", async (method) => {
+  // 41215af
+  it.each(["resumeLegacyAutoPausedSources", "rescheduleLegacyRobotsFailure", "runStartupMaintenance", "beginLibrarySession"] as const)("closes its database if %s fails before ownership is returned", async (method) => {
     let opened: ReadingDatabase | undefined;
     const failure = new Error("Synthetic startup write failure");
     vi.spyOn(ReadingDatabase.prototype, method).mockImplementationOnce(function (this: ReadingDatabase) {

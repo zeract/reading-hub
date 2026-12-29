@@ -24,12 +24,14 @@ describe("development supervisor lifecycle", () => {
     expect(quit).not.toHaveBeenCalled();
   });
 
-  it("quits exactly once when the development supervisor IPC channel closes", () => {
-    const runtime = new FakeRuntime({ READING_HUB_DEV_SUPERVISOR_IPC: "1" }, true);
+  // 2e2bca0
+  it.each([true, false])("quits once despite repeated disconnect events (initially connected: %s)", async connected => {
+    const runtime = new FakeRuntime({ READING_HUB_DEV_SUPERVISOR_IPC: "1" }, connected);
     const quit = vi.fn();
 
     installDevelopmentSupervisorGuard(runtime, quit);
     runtime.emit("disconnect");
+    await Promise.resolve();
     runtime.emit("disconnect");
 
     expect(quit).toHaveBeenCalledTimes(1);

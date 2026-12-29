@@ -26,12 +26,15 @@ const healthy = { entries: [], emptyIsHealthy: true };
 const urls = ["https://one.example/a", "https://one.example/b", "https://two.example/a", "https://three.example/a"];
 
 describe("background scheduling across hosts", () => {
-  it.each([false, true])("keeps both slots useful without overlapping one host (first fails: %s)", async (fails) => {
+  // c3ee056
+  it.each([false, true].flatMap(fails => [1, 2, 4].map(n => [fails, n] as const)))(
+    "keeps both slots useful without overlapping one host (first fails: %s, siblings: %i)", async (fails, count) => {
+    const siblings = Array.from({ length: count }, (_, i) => i ? urls[1] + i : urls[1]);
     const held = barrier();
     const started: string[] = [];
     const hosts = new Set<string>();
     let peak = 0;
-    const { db, sources, manager } = fixture(urls, async ({ source }) => {
+    const { db, sources, manager } = fixture([urls[0], ...siblings, urls[2], urls[3]], async ({ source }) => {
       const host = new URL(source.url).hostname;
       expect(hosts.has(host)).toBe(false);
       hosts.add(host); peak = Math.max(peak, hosts.size); started.push(source.url);
@@ -46,10 +49,10 @@ describe("background scheduling across hosts", () => {
       expect(started).toEqual([urls[0], urls[2], urls[3]]);
       expect(peak).toBe(2);
       held.release(); await running;
-      expect(started).toEqual([urls[0], urls[2], urls[3], urls[1]]);
+      expect(started).toEqual([urls[0], urls[2], urls[3], ...siblings]);
       expect(db.getSource(sources[0].id)?.failureCount).toBe(fails ? 1 : 0);
       expect(db.getSource(sources[1].id)?.failureCount).toBe(0);
-      expect(db.listSyncEvents()).toHaveLength(4);
+      expect(db.listSyncEvents()).toHaveLength(3 + count);
     } finally { held.release(); await running; await manager.close(); db.close(); }
   });
 

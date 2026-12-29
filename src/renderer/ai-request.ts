@@ -2,6 +2,7 @@ import {
   MAX_AI_ARTICLE_RAW_TEXT_LENGTH,
   MAX_AI_ARTICLE_TITLE_LENGTH,
   MAX_AI_SOURCE_TITLE_LENGTH,
+  limitAiText,
   normaliseAiArticleText,
   normaliseAiText
 } from "../shared/ai-input";
@@ -37,10 +38,9 @@ export function collectAiArticleText(chunks: Iterable<string>): string {
   let remaining = MAX_AI_ARTICLE_RAW_TEXT_LENGTH;
   const collected: string[] = [];
   for (const chunk of chunks) {
+    collected.push(limitAiText(chunk, remaining));
+    remaining -= chunk.length;
     if (remaining <= 0) break;
-    const excerpt = chunk.slice(0, remaining);
-    collected.push(excerpt);
-    remaining -= excerpt.length;
   }
   return collected.join("");
 }

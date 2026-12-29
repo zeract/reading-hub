@@ -124,12 +124,13 @@ describe("library IPC broadcast isolation", () => {
     } finally { await drain(); db.close(); }
   });
 
-  it("registers one lifetime listener per window and releases it immediately on destruction", async () => {
+  // ede0f12
+  it.each([1, 2, 16])("releases the sole window listener on destruction after %i reads", async count => {
     const db = new ReadingDatabase(":memory:"); const sender = createSender(1);
     const drain = registerIpcHandlers({ database: db } as never);
     try {
       const list = handlers.get(IPC_CHANNELS.source.list)!;
-      await list({ sender }); await list({ sender });
+      for (let i = 0; i < count; i++) await list({ sender });
       expect(sender.listenerCount("destroyed")).toBe(1);
       sender.isDestroyed.mockReturnValue(true);
       Object.defineProperty(sender, "id", { get: () => { throw new Error("Destroyed window identity is unavailable"); } });
