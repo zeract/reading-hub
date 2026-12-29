@@ -91,3 +91,11 @@ describe("Zhihu Follow feed parser", () => {
   });
 
 });
+
+it("only accepts an entire answer path, with its optional single trailing slash", () => {
+  const path = "/question/123/answer/456";
+  for (const suffix of ["", "/", "//", "///", "/comments", "z"]) {
+    const html = `<article><h2><a href="${path + suffix}">Published answer</a></h2></article>`;
+    expect(extractZhihuFollowPage(html)).toHaveLength(suffix === "" || suffix === "/" ? 1 : 0);
+  }
+});

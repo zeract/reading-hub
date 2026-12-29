@@ -494,6 +494,89 @@ it('restores expired language authority from the local original while offline an
  }finally{vi.useRealTimers();await f.close();}
 });
 
+// Historical language keys removed the fragment and one trailing slash.
+// A new key may now name a different snapshot within the same entry.
+it.each([
+  ["/a//", "/a/", "/a///"],
+  ["/a///", "/a//", "/a//"],
+  ["/app/#/1", "/app", "/app/#/2"],
+  ["/app/#/2", "/app", "/app/#/1"]
+] as const)("restores only the declared language body of %s from the old key %s after restart", async (path, oldPath, sibling) => {
+  const file = location(), f = fixture(file);
+  const host = "https://example.com", url = host + path;
+  const cases = [undefined, "zh"].map(inlineLanguage => ({
+    inlineLanguage,
+    entry: contentNormalizer.normalize({ title: "Original", url: inlineLanguage ? url : host + "/original" }, f.source)
+  }));
+  try {
+    for (const { entry, inlineLanguage } of cases) {
+      f.db.saveEntries([entry]);
+      const languageVariants = [
+        { language: "en", label: "English", url: entry.url, inlineLanguage: inlineLanguage && "en" },
+        { language: "zh", label: "中文", url, inlineLanguage }
+      ];
+      const snapshot = (url: string, language: string) => withArticleDocument({
+        entryId: entry.id, title: entry.title, url, renderProfile: "standard",
+        languageVariants, activeLanguage: language, contentHtml: `<p>${language} ${url}</p>`
+      });
+      const key = (legacy: string) => JSON.stringify([host + legacy, inlineLanguage ?? ""]);
+      f.db.articles.save(entry.id, snapshot(entry.url, "en"));
+      f.db.articles.save(entry.id, snapshot(url, "zh"), key(oldPath));
+      if (path === "/a//") f.db.articles.save(entry.id, snapshot(host + sibling, "zh"), key("/a//"));
+    }
+  } finally { await f.close(); }
+  const fresh = fixture(file);
+  try {
+    fresh.state.online = false;
+    for (const { entry, inlineLanguage } of cases) {
+      const current = fresh.db.getEntry(entry.id)!;
+      const source = fresh.db.getSource(current.sourceId)!;
+      const read = (target: string, language?: string) =>
+        fresh.library.readLanguageVariant(current, source, target, { inlineLanguage: language });
+      await expect(read(host + sibling, inlineLanguage)).rejects.toThrow("语言版本已过期或不可用");
+      await expect(read(url, inlineLanguage ? undefined : "zh")).rejects.toThrow("语言版本已过期或不可用");
+      const result = await read(url, inlineLanguage);
+      expect(result).toMatchObject({ url, activeLanguage: "zh" });
+      expect(articleDocumentHtml(result.document!)).toBe(`<p>zh ${url}</p>`);
+    }
+    expect(fresh.http.getText).not.toHaveBeenCalled();
+    expect(fresh.renderer.render).not.toHaveBeenCalled();
+  } finally { await fresh.close(); }
+});
+
+it.each([
+  ["/a//", "/a///", "/a//"],
+  ["/app/#/1", "/app/#/2", "/app"],
+  ["/app/#/2", "/app/#/1", "/app"]
+] as const)("does not satisfy an offline request for %s with a saved body from %s", async (declared, sibling, oldPath) => {
+  const f = fixture(), host = "https://example.com";
+  try {
+    const entry = contentNormalizer.normalize({ title: "Original", url: host + "/original" }, f.source);
+    f.db.saveEntries([entry]);
+    const page = { entryId: entry.id, title: entry.title, renderProfile: "standard" as const };
+    f.db.articles.save(entry.id, withArticleDocument({
+      ...page, url: entry.url, contentHtml: "<p>English</p>", activeLanguage: "en",
+      languageVariants: [{ url: host + declared, language: "zh", label: "中文" }]
+    }));
+    f.db.articles.save(entry.id, withArticleDocument({
+      ...page, url: host + sibling, contentHtml: "<p>另一篇文章</p>", activeLanguage: "zh"
+    }), JSON.stringify([host + oldPath, ""]));
+    f.state.online = false;
+    await expect(f.library.readLanguageVariant(entry, f.source, host + declared)).rejects.toBeInstanceOf(NetworkRequestError);
+    expect(f.http.getText.mock.calls.map(([url]) => url)).toEqual([host + declared]);
+    // A later successful load must use its own version key. Keep the
+    // neighboring snapshot intact, and make a repeat offline read local.
+    f.http.getText.mockResolvedValueOnce({ url: host + declared, status: 200, etag: "translated",
+      contentType: "text/html", text: `<html lang="zh"><article><p>${"已核对的中文正文。".repeat(50)}</p></article></html>` });
+    const acquired = await f.library.readLanguageVariant(entry, f.source, host + declared);
+    expect(articleDocumentHtml(acquired.document!)).toContain("已核对的中文正文");
+    const cached = await f.library.readLanguageVariant(entry, f.source, host + declared);
+    expect(cached.document).toEqual(acquired.document);
+    expect(f.http.getText).toHaveBeenCalledTimes(2);
+    expect(f.db.articles.read(entry.id, JSON.stringify([host + oldPath, ""]))?.url).toBe(host + sibling);
+  } finally { await f.close(); }
+});
+
 async function rejectedExcerpt(f: ReturnType<typeof fixture>, slug = "post", failure = "http_403") {
   const entry = contentNormalizer.normalize({url:"https://example.com/" + slug, title:"Interrupted article"}, f.source);
   f.db.saveEntries([entry]);

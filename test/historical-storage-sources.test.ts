@@ -12,17 +12,39 @@ import { SourceProbe } from "../src/main/source-probe";
 import { SyncManager } from "../src/main/sync-manager";
 import { extractZhihuFollowPage } from "../src/main/zhihu-follow-parser";
 import { readZhihuEntries, readZhihuFolloweePage, ZhihuResponseError } from "../src/main/zhihu-response";
-import { canonicalizeContentUrl } from "../src/shared/url";
+import { canonicalizeContentUrl, canonicalizeUrl } from "../src/shared/url";
 
 const home = "https://example.org/";
 const input = { url: home, kind: "generic" as const, title: "Journal", pollingEnabled: true };
 const page = (url: string, text: string) => ({ url, text, status: 200, contentType: "text/html" });
 
-// A repeated trailing slash challenges idempotence. Remove .fails when identity rules handle it.
-it.fails("keeps a content URL stable on a second canonicalization even with two terminal slashes", () => {
-  const once = canonicalizeContentUrl(home + "a//");
-  expect(canonicalizeContentUrl(once)).toBe(once);
-});
+// 2998252 72a3299 — only a single trailing slash on a non-root path is optional.
+// Empty path segments, encoded slashes and slashes inside queries or routes stay distinct.
+it.each([canonicalizeUrl, canonicalizeContentUrl].map(canonical => ({ name: canonical.name, canonical })))(
+  "$name is idempotent and preserves path identity across queries and fragments", ({ canonical }) => {
+    const queries = [
+      ["", ""],
+      ["?ref=one&source=two&ref=three", "?ref=one&source=two&ref=three"],
+      ["?UTM_source=a&gclid=b&keep=yes", "?keep=yes"],
+      ["?next=/a//", "?next=/a//"]
+    ];
+    const routes = ["#/a//", "#!/b/?utm_source=in-route"];
+    for (const base of ["https://example.org/a", "https://example.org", "https://example.org/a//b",
+      "https://example.org/a%2F", "https://scour.ing/r/rss/https%3A%2F%2Fexample.org%2Fp"]) {
+      for (const count of [0, 1, 2, 3, 8]) for (const [query, kept] of queries) {
+        const path = new URL(base).pathname;
+        const expectedPath = count < 2 ? path : (path === "/" ? "" : path) + "/".repeat(count);
+        for (const hash of ["", "#section//", "#!anchor", ...routes]) {
+          const url = base + "/".repeat(count) + query + hash;
+          const once = canonical(url), parsed = new URL(once);
+          expect(canonical(once), url).toBe(once);
+          expect(parsed.pathname, url).toBe(expectedPath);
+          expect(parsed.search, url).toBe(canonical === canonicalizeContentUrl && base.startsWith("https://scour.ing/") ? "" : kept);
+          expect(parsed.hash, url).toBe(routes.includes(hash) ? hash : "");
+        }
+      }
+    }
+  });
 
 // b9cb12b 72a3299 cc0c649
 it("deduplicates Feed fragments without conflating distinct resource queries or article routes", () => {

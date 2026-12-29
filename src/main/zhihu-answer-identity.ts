@@ -73,16 +73,28 @@ export function isZhihuDiscussionItem(element: any, content?: any): boolean {
   return !isZhihuAuthoredCommentItem(element, content);
 }
 
+/** A path in the answer namespace must not fall back to selecting the
+ * largest answer when its suffix is not a complete answer identity. */
+function answerTarget(value: string): string | undefined | null {
+  const url = URL.parse(value);
+  if (!url || (url.hostname !== "www.zhihu.com" && url.hostname !== "zhihu.com")) return;
+  const path = url.pathname.match(/^\/question\/\d+\/answer\/(.*)$/);
+  if (!path) return;
+  return path[1].match(/^(\d+)\/?$/)?.[1] ?? null;
+}
+
 export function zhihuAnswerId(value: string): string | undefined {
-  try {
-    const url = new URL(value);
-    if (url.hostname !== "www.zhihu.com" && url.hostname !== "zhihu.com") return undefined;
-    return url.pathname.match(/^\/question\/\d+\/answer\/(\d+)\/?$/)?.[1];
-  } catch { return undefined; }
+  return answerTarget(value) ?? undefined;
+}
+
+function requestedAnswerId(value: string): string | undefined {
+  const id = answerTarget(value);
+  if (id === null) throw new Error("未能确认目标知乎回答的身份，请在原文中查看。");
+  return id;
 }
 
 export function assertAnswerNavigation(requested: string, actual: string): void {
-  const expected = zhihuAnswerId(requested);
+  const expected = requestedAnswerId(requested);
   if (expected && zhihuAnswerId(actual) !== expected) throw new Error("知乎页面已跳转，无法确认目标回答；请在原文中查看。");
 }
 
@@ -163,7 +175,7 @@ export function zhihuAnswerContentReadiness($: CheerioAPI, pageUrl: string): Zhi
 
 /** Return only a proven answer subtree; whole-page Readability is unsafe here. */
 export function selectZhihuAnswer($: CheerioAPI, pageUrl: string): string | undefined {
-  const expected = zhihuAnswerId(pageUrl);
+  const expected = requestedAnswerId(pageUrl);
   if (!expected) return undefined;
   const root = verifiedAnswerRoot($, pageUrl);
   if (root) {

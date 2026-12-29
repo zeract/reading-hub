@@ -7,7 +7,7 @@ import type { RawEntry } from "../shared/types";
 // The Follow timeline also contains "想法" (/pin/) and question activity.
 // They are intentionally not subscriptions in Reading Hub: only a followed
 // author's published answer, column article, or video is collected.
-const PUBLISHED_POST_LINK = /^(?:\/question\/\d+\/answer\/\d+|\/p\/\d+|\/zvideo\/\d+)/;
+const COLUMN_OR_VIDEO = /^\/(?:p|zvideo)\/\d+/;
 
 /** Extracts only published post cards from the rendered, user-authorized Follow feed. */
 export function extractZhihuFollowPage(html: string, pageUrl = "https://www.zhihu.com/follow"): RawEntry[] {
@@ -164,7 +164,7 @@ function parseUnixTimestamp(value?: string): number | undefined {
 export function isZhihuContentUrl(rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl);
-    return (url.hostname === "www.zhihu.com" || url.hostname === "zhuanlan.zhihu.com") && PUBLISHED_POST_LINK.test(url.pathname);
+    return (url.hostname === "www.zhihu.com" || url.hostname === "zhuanlan.zhihu.com") && (COLUMN_OR_VIDEO.test(url.pathname) || Boolean(zhihuAnswerId(rawUrl)));
   } catch {
     return false;
   }

@@ -2,6 +2,8 @@ import type { CollectedArticleBody, Entry, ReaderArticle, Source } from "../shar
 import { WeightedLruCache } from "./weighted-lru-cache";
 import { isFeedDocument, isReaderSummaryContent } from "../shared/types";
 import { assertPublicUrl, canonicalizeUrl } from "../shared/url";
+import { legacyUrlKey } from "./persistence/content-url";
+import { sameCanonicalUrl } from "./reader-language-variants";
 import { ArticleReader, createFeedSummaryArticle, type ReaderReadOptions, type FeedReadBatch } from "./article-reader";
 import { withArticleDocument } from "./article-document";
 import { awaitWithAbort, combineAbortSignals, throwIfAborted } from "./cancellation";
@@ -259,10 +261,19 @@ export class ArticleLibrary {
         this.reader.restoreSavedArticle(entry, original, signal);
         this.reader.assertLanguageVariant(entry.id, url, options?.inlineLanguage);
       }
-      const variant = JSON.stringify([canonicalizeUrl(url), options?.inlineLanguage ?? ""]);
+      // V1 removed all fragments and one trailing slash. A V1 key can
+      // therefore name a different document. Keep new writes in a separate
+      // namespace, including the documentVersion check inside acquire().
+      const canonical = canonicalizeUrl(url);
+      const language = options?.inlineLanguage ?? "";
+      const variant = JSON.stringify([canonical, language, 2]);
       const saved = await this.storage.call("read", entry.id, variant);
       throwIfAborted(signal);
       if (saved) return this.reader.presentSavedArticle(entry, saved, signal);
+      const oldKey = JSON.stringify([legacyUrlKey(canonical).split("#", 1)[0], language]);
+      const legacy = await this.storage.call("read", entry.id, oldKey);
+      throwIfAborted(signal);
+      if (legacy && sameCanonicalUrl(legacy.url, canonical)) return this.reader.presentSavedArticle(entry, legacy, signal);
       if (options?.startup) {
         const current = await this.afterStartup(entry, options.startup, signal);
         return this.readLanguageVariant(current, this.db.getSource(current.sourceId), url, { ...options, startup: undefined, signal });

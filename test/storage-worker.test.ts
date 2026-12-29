@@ -175,6 +175,44 @@ it("keeps cards, supplied body, collection state and checkpoint in one worker tr
   expect(db.getEntry(entry.id)).toBeUndefined();expect(db.getSource(source.id)?.etag).toBeUndefined();expect(db.getCheckpoint(subscription.id)).toBeUndefined();expect(db.getCollectionKind(source.id)).toBe("initial");
  }finally{await worker.close();db.close();}
 });
+it("routes Feed bodies to their own URL through a failed and retried legacy-key collision", async () => {
+  const { contentNormalizer } = await import("../src/main/content-normalizer");
+  const file = path.join(directory, "url-collision.sqlite");
+  const db = new ReadingDatabase(file);
+  const source = db.createSource({ url: "https://example.org/feed", title: "Feed", kind: "rss", pollingEnabled: true });
+  const subscription = db.getSubscriptionForSource(source.id)!;
+  const candidate = (path: string) => contentNormalizer.normalize({ url: "https://example.org" + path, title: path }, source);
+  const old = candidate("/a///"), fresh = candidate("/a//"), last = candidate("/other");
+  const snapshot = (entry: typeof old) => withArticleDocument({
+    entryId: entry.id, url: entry.url, title: entry.title, renderProfile: "standard",
+    contentMode: "feed_body", contentHtml: "<p>Body for " + entry.title + "</p>"
+  });
+  // Install the earlier release's key before the worker sees either candidate.
+  db.saveEntries([{ ...old, canonicalUrl: fresh.url, canonicalIdentity: fresh.url }]);
+  db.articles.save(old.id, snapshot(old));
+  const worker = new StorageWorkerClient(file, workerFile);
+  const commit = (invalid: boolean) => worker.database("commitSync", {
+    source, subscription, identityNamespaces: [], maintain: false, accepted: [fresh, last],
+    outcome: { entries: [fresh, last], etag: "new", checkpoint: { cursor: "updated" } },
+    bodies: [[fresh.url, snapshot(fresh)], [last.url, invalid ? { ...snapshot(last), document: undefined } : snapshot(last)]]
+  });
+  try {
+    await expect(commit(true)).rejects.toThrow("正文结构无效");
+    expect(db.getEntry(fresh.id)).toBeUndefined();
+    expect(db.articles.read(fresh.id)).toBeUndefined();
+    expect(db.getSource(source.id)?.etag).toBeUndefined();
+    expect(db.getCheckpoint(subscription.id)).toBeUndefined();
+    expect(db.articles.read(old.id)?.document).toEqual(snapshot(old).document);
+    expect(await commit(false)).toMatchObject({ inserted: 2 });
+    expect(db.getSource(source.id)?.etag).toBe("new");
+    expect(db.getCheckpoint(subscription.id)?.cursor).toBe("updated");
+    for (const entry of [old, fresh, last]) {
+      expect(db.getEntry(entry.id)).toMatchObject({ url: entry.url, canonicalUrl: entry.url, title: entry.title });
+      expect(db.articles.read(entry.id)).toMatchObject({ url: entry.url, document: snapshot(entry).document });
+    }
+  } finally { await worker.close(); db.close(); }
+});
+
 it("drains accepted rewrite progress/checkpoints on close and restores them without recreating cancelled jobs",async()=>{
  const file=path.join(directory,"checkpoints.sqlite"),db=new ReadingDatabase(file),worker=new StorageWorkerClient(file,workerFile),settings={provider:"deepseek" as const,model:"fixture",effort:"default"};
  const source=db.createSource({url:"https://example.com/checkpoint",title:"Feed",kind:"rss",pollingEnabled:true});

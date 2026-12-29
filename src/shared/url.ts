@@ -90,17 +90,29 @@ function isNonPublicIpv4([first, second]: number[]): boolean {
     || (first === 100 && second >= 64 && second <= 127);
 }
 
-export function canonicalizeUrl(rawUrl: string): string {
+/** Keep application routes, but drop ordinary in-document anchors. */
+export function articleRoute(url: URL): string {
+  return /^#!?\//.test(url.hash) ? url.hash : "";
+}
+
+function canonicalArticleUrl(rawUrl: string): URL {
   const url = new URL(rawUrl);
-  url.hash = "";
+  url.hash = articleRoute(url);
   for (const key of [...url.searchParams.keys()]) {
     if (key.toLowerCase().startsWith("utm_") || TRACKING_PARAMS.includes(key.toLowerCase())) {
       url.searchParams.delete(key);
     }
   }
-  url.hostname = url.hostname.toLowerCase();
-  if (url.pathname !== "/" && url.pathname.endsWith("/")) url.pathname = url.pathname.slice(0, -1);
-  return url.toString();
+  // Only a single optional separator is an alias. Repeated separators are
+  // empty path segments. Removing even one would change identity on replay.
+  if (url.pathname !== "/" && url.pathname.endsWith("/") && !url.pathname.endsWith("//")) {
+    url.pathname = url.pathname.slice(0, -1);
+  }
+  return url;
+}
+
+export function canonicalizeUrl(rawUrl: string): string {
+  return canonicalArticleUrl(rawUrl).href;
 }
 
 /**
@@ -110,11 +122,7 @@ export function canonicalizeUrl(rawUrl: string): string {
  * parameters appended to that wrapper are per-delivery redirect state.
  */
 export function canonicalizeContentUrl(rawUrl: string): string {
-  const original = new URL(rawUrl);
-  const url = new URL(canonicalizeUrl(rawUrl));
-  // A fragment beginning with `/` (or `!/`) is a client-side route, not an
-  // in-article anchor. Losing it can merge distinct posts on hash-router sites.
-  if (/^#!?\//.test(original.hash)) url.hash = original.hash;
+  const url = canonicalArticleUrl(rawUrl);
   if (isScourRssRedirectUrl(url)) url.search = "";
   return url.toString();
 }

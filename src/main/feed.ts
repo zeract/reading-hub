@@ -1,7 +1,7 @@
 import RSSParser from "rss-parser";
 import { load } from "cheerio";
 import { compactText, parsePublishedAt } from "../shared/text";
-import { toAbsoluteUrl } from "../shared/url";
+import { articleRoute, toAbsoluteUrl } from "../shared/url";
 import { htmlDocumentBaseUrl, publicDocumentUrl } from "./html-document-url";
 import type { Facet, RawEntry } from "../shared/types";
 import { publisherFacet, uniqueFacets } from "./content-facets";
@@ -247,6 +247,7 @@ function isFeedNavigationLink(
   try {
     const entryUrl = new URL(entry.url);
     const sourceUrl = new URL(feedUrl);
+    if (articleRoute(entryUrl) !== articleRoute(sourceUrl)) return false;
     if (entryUrl.origin === sourceUrl.origin
       && (entryUrl.pathname === sourceUrl.pathname && entryUrl.search === sourceUrl.search || Boolean(feedTitle && entry.title === feedTitle))) return true;
     if (!/^(?:www\.)?(?:github|x|twitter|facebook|linkedin|instagram|youtube)\.com$/i.test(entryUrl.hostname)) return false;

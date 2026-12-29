@@ -1,8 +1,9 @@
 import { isRecruitmentUrl } from "../content-eligibility";
+import { articleUrlFromRow, resolveArticleUrl, withoutScourDeliveryQuery } from "./content-url";
 import { rekeyDismissedContent } from "./dismissed-content";
 import type Database from "better-sqlite3";
 import type { Source } from "../../shared/types";
-import { canonicalizeContentUrl, isScourRssRedirectUrl, isTaxonomyUrl, isZhihuBusinessPromotionUrl } from "../../shared/url";
+import { canonicalizeContentUrl, isTaxonomyUrl, isZhihuBusinessPromotionUrl } from "../../shared/url";
 
 type SqliteDatabase = Database.Database;
 
@@ -113,14 +114,15 @@ export function repairScourRedirectEntries(database: SqliteDatabase, sourceId: s
   const sourceRows = database.prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary, image_url,
     content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind
     FROM entries WHERE source_id = ?`).all(sourceId) as RepairEntryRow[];
-  const repairs = sourceRows.flatMap((row) => {
-    try {
-      if (!isScourRssRedirectUrl(row.canonical_url)) return [];
-      const canonicalUrl = canonicalizeContentUrl(row.canonical_url);
-      return canonicalUrl === row.canonical_url ? [] : [{ row, canonicalUrl }];
-    } catch {
-      return [];
-    }
+  const findByCanonicalUrl = database.prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary, image_url,
+    content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind
+    FROM entries WHERE canonical_url = ?`);
+  const repairs = sourceRows.flatMap(row => {
+    const key = withoutScourDeliveryQuery(row.canonical_url);
+    if (!key) return [];
+    const logical = articleUrlFromRow({ ...row, canonical_url: key });
+    const resolved = resolveArticleUrl(logical, url => findByCanonicalUrl.get(url) as RepairEntryRow | undefined);
+    return [{ row, canonicalUrl: resolved.key }];
   });
   if (!repairs.length) return 0;
 
@@ -130,9 +132,6 @@ export function repairScourRedirectEntries(database: SqliteDatabase, sourceId: s
     group.push(repair.row);
     groups.set(repair.canonicalUrl, group);
   }
-  const findByCanonicalUrl = database.prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary, image_url,
-    content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind
-    FROM entries WHERE canonical_url = ?`);
   const originsForEntry = database.prepare(`SELECT source_id, provider_id, provider_label, external_id, original_url, observed_at
     FROM entry_origins WHERE entry_id = ?`);
   const insertOrigin = database.prepare(`INSERT OR IGNORE INTO entry_origins
@@ -185,21 +184,23 @@ export function repairGenericHomepageEntryUrls(database: SqliteDatabase, source:
   } catch {
     return 0;
   }
-  const candidates = database.prepare(`SELECT id, canonical_url, canonical_identity FROM entries WHERE source_id = ?`)
-    .all(source.id) as Array<{ id: string; canonical_url: string; canonical_identity: string | null }>;
+  const candidates = database.prepare(`SELECT id, canonical_url, original_url, canonical_identity FROM entries WHERE source_id = ?`)
+    .all(source.id) as Array<Pick<RepairEntryRow, "id" | "canonical_url" | "original_url" | "canonical_identity">>;
   const updateEntry = database.prepare("UPDATE entries SET canonical_url = ?, original_url = ?, canonical_identity = ? WHERE id = ?");
   const updateOrigin = database.prepare("UPDATE entry_origins SET original_url = ? WHERE entry_id = ? AND source_id = ?");
-  const exists = database.prepare("SELECT 1 FROM entries WHERE canonical_url = ? AND id != ?");
+  const find = database.prepare<[string, string], Pick<RepairEntryRow, "canonical_url" | "original_url">>(
+    "SELECT canonical_url, original_url FROM entries WHERE canonical_url = ? AND id != ?");
   const usedCanonicalUrls = new Set<string>();
   const repairs = candidates.flatMap((entry) => {
-    if (!entry.canonical_identity) return [];
+    if (!entry.canonical_identity || entry.canonical_identity === entry.canonical_url) return [];
     try {
-      const cardUrl = new URL(entry.canonical_url);
+      const cardUrl = new URL(articleUrlFromRow(entry));
       const target = canonicalizeContentUrl(entry.canonical_identity);
       const targetUrl = new URL(target);
       const isSourceHomepage = cardUrl.origin === sourceUrl.origin && cardUrl.pathname === sourceUrl.pathname;
       if (!isSourceHomepage || targetUrl.origin !== sourceUrl.origin || target === sourceUrl.toString() || usedCanonicalUrls.has(target)) return [];
-      if (exists.get(target, entry.id)) return [];
+      const resolved = resolveArticleUrl(target, key => find.get(key, entry.id));
+      if (resolved.row || resolved.key !== target) return [];
       usedCanonicalUrls.add(target);
       return [{ id: entry.id, target, previous: [entry.canonical_identity, entry.canonical_url] }];
     } catch {

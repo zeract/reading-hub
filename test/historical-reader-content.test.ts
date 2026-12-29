@@ -163,3 +163,15 @@ it("ingests exactly one scientific formula per adjacent source and frame pair in
     }
   }
 });
+
+it("keeps unverified answer paths out of generic multi-answer extraction", () => {
+  const page = "https://www.zhihu.com/question/123/answer/456";
+  const html = ["456", "789"].map(id => `<div class="AnswerItem" data-answer-id="${id}">
+    <div class="RichContent-inner">${id === "456" ? "Requested" : "Other answer ".repeat(60)}</div></div>`).join("");
+  for (const suffix of ["", "/", "/?utm_source=feed#comment"]) {
+    expect(read(html, page + suffix).contentHtml).toContain("Requested");
+  }
+  for (const suffix of ["//", "///", "/comments", "z"]) {
+    expect(() => read(html, page + suffix)).toThrow("身份");
+  }
+});

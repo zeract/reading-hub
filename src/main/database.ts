@@ -5,6 +5,7 @@ import {commitSyncBatch,saveCollectedEntries,type SyncCommitBatch} from "./sync-
 import {currentSourceForSync} from "./sync-state";
 import type {DatabaseWriteMethod,RewriteMethod} from "./library-write-contract";
 import type {StorageWorkerClient} from "./storage-worker-client";
+import { articleUrlFromRow, resolveArticleUrl, translateUrlIdentity } from "./persistence/content-url";
 import { ArticleStore } from "./persistence/article-store";
 import { RewriteStore } from "./persistence/rewrite-store";
 import Database from "better-sqlite3";
@@ -34,7 +35,7 @@ import type {
   SyncCheckpoint,
   SyncResult
 } from "../shared/types";
-import { assertPublicUrl } from "../shared/url";
+import { articleRoute, assertPublicUrl } from "../shared/url";
 import { isAuthorizedContentIdentity, isIdentityForCanonicalUrl, isRegisteredContentIdentity, isUrlDerivedContentIdentity } from "./content-identity";
 import { defaultSubscriptionScope, facetIdentity, normaliseFacetReference, normaliseFacets, normaliseSubscriptionScope, sameFacetSelections } from "../shared/subscription-scope";
 import {
@@ -229,11 +230,12 @@ function sourceFromRow(row: SourceRow): Source {
 }
 
 function entryFromRow(row: EntryRow): Entry {
+  const canonicalUrl = articleUrlFromRow(row);
   return {
     ingestionKind: row.ingestion_kind ?? "current",
     id: row.id,
     sourceId: row.source_id,
-    canonicalUrl: row.canonical_url,
+    canonicalUrl,
     url: row.original_url,
     title: row.title,
     author: row.author ?? undefined,
@@ -248,7 +250,7 @@ function entryFromRow(row: EntryRow): Entry {
     providerId: row.provider_id ?? undefined,
     providerLabel: row.provider_label ?? undefined,
     externalId: row.external_id ?? undefined,
-    canonicalIdentity: row.canonical_identity ?? undefined
+    canonicalIdentity: row.canonical_identity == null ? undefined : translateUrlIdentity(row.canonical_identity, row.canonical_url, canonicalUrl)
   };
 }
 
@@ -1019,8 +1021,9 @@ export class ReadingDatabase {
 
   /** Indexed exact identity lookup; missing dates remain eligible for enrichment. */
   getPublishedAtByCanonicalUrl(canonicalUrl: string): number | undefined {
-    const row = this.db.prepare("SELECT published_at FROM entries WHERE canonical_url = ?")
-      .get(canonicalUrl) as { published_at: number | null } | undefined;
+    const find = this.db.prepare<[string], Pick<EntryRow, "canonical_url" | "original_url" | "published_at">>(
+      "SELECT canonical_url, original_url, published_at FROM entries WHERE canonical_url = ?");
+    const { row } = resolveArticleUrl(canonicalUrl, key => find.get(key));
     return row?.published_at ?? undefined;
   }
 
@@ -1196,6 +1199,7 @@ export class ReadingDatabase {
     const doomed = candidates.filter((entry) => {
       try {
         const url = new URL(entry.original_url);
+        if (articleRoute(url) !== articleRoute(sourceUrl)) return false;
         const emptyMetadata = !entry.summary?.trim() && !entry.image_url?.trim();
         if (url.origin === sourceUrl.origin && url.pathname === sourceUrl.pathname && url.search === sourceUrl.search) {
           return removeDeclaredFeedHomepage || emptyMetadata;
@@ -1234,9 +1238,10 @@ export class ReadingDatabase {
       provider_label = CASE WHEN @updatePrimary = 1 THEN COALESCE(excluded.provider_label, entries.provider_label) ELSE entries.provider_label END,
       external_id = CASE WHEN @updatePrimary = 1 THEN COALESCE(excluded.external_id, entries.external_id) ELSE entries.external_id END,
       canonical_identity = CASE WHEN @promoteIdentity = 1 THEN excluded.canonical_identity ELSE entries.canonical_identity END`);
-    type ExistingEntry = { id: string; source_id: string; canonical_url: string; canonical_identity: string | null; image_url:string|null };
-    const exists = this.db.prepare("SELECT id, source_id, canonical_url, canonical_identity, image_url FROM entries WHERE canonical_url = ?");
-    const matchingStableIdentity = this.db.prepare("SELECT id, source_id, canonical_url, canonical_identity, image_url FROM entries WHERE canonical_identity = ? LIMIT 2");
+    type ExistingEntry = Pick<EntryRow, "id" | "source_id" | "canonical_url" | "original_url" | "canonical_identity" | "image_url">;
+    const fields = "id, source_id, canonical_url, original_url, canonical_identity, image_url";
+    const exists = this.db.prepare<[string], ExistingEntry>(`SELECT ${fields} FROM entries WHERE canonical_url = ?`);
+    const matchingStableIdentity = this.db.prepare<[string], ExistingEntry>(`SELECT ${fields} FROM entries WHERE canonical_identity = ? LIMIT 2`);
     const isDismissed = this.db.prepare("SELECT 1 FROM dismissed_contents WHERE canonical_identity = ?");
     const upsertOrigin = this.db.prepare(`INSERT INTO entry_origins (entry_id, source_id, provider_id, provider_label, external_id, original_url, observed_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1255,21 +1260,21 @@ export class ReadingDatabase {
         const authorized = isAuthorizedContentIdentity(proposedIdentity, options?.identityNamespaces);
         // A connector with a declaration may emit an unrecognised key, but
         // that key has no authority over other cards or their tombstones.
+        const { key, row: byUrl } = resolveArticleUrl(entry.canonicalUrl, url => exists.get(url));
         const identity = options?.identityNamespaces !== undefined && !authorized && !isUrlDerivedContentIdentity(proposedIdentity)
-          ? entry.canonicalUrl
-          : proposedIdentity;
-        const byUrl = exists.get(entry.canonicalUrl) as ExistingEntry | undefined;
+          ? key
+          : translateUrlIdentity(proposedIdentity, entry.canonicalUrl, key);
         // Check even when the URL exists: a different row may already own the
         // declared identity. Never rekey one old row into a second old row.
         const identityMatches = authorized
-          ? matchingStableIdentity.all(identity) as ExistingEntry[]
+          ? matchingStableIdentity.all(identity)
           : [];
         if (identityMatches.length > 1 || (byUrl && identityMatches.length === 1 && identityMatches[0].id !== byUrl.id)) {
           identityConflicts += 1;
           continue;
         }
         const existing = byUrl ?? (identityMatches.length === 1 ? identityMatches[0] : undefined);
-        const previousIdentity = existing?.canonical_identity ?? existing?.canonical_url ?? entry.canonicalUrl;
+        const previousIdentity = existing?.canonical_identity ?? existing?.canonical_url ?? key;
         const sameIdentity = !existing || previousIdentity === identity;
         const incomingUrlIdentity = Boolean(byUrl && isIdentityForCanonicalUrl(identity, byUrl.canonical_url));
         const previousUrlIdentity = Boolean(byUrl && isIdentityForCanonicalUrl(previousIdentity, byUrl.canonical_url));
@@ -1290,7 +1295,7 @@ export class ReadingDatabase {
         const observedAt = entry.observedAt ?? entry.createdAt;
         insert.run({
           ...entry,
-          canonicalUrl: existing?.canonical_url ?? entry.canonicalUrl,
+          canonicalUrl: existing?.canonical_url ?? key,
           updatePrimary: Number(!existing || existing.source_id === entry.sourceId),
           promoteIdentity: Number(promoteUrlIdentity),
           author: entry.author ?? null,

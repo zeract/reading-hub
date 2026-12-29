@@ -9,7 +9,7 @@ import { readerLanguageChoices } from "../shared/reader-languages";
 import { assertAnswerNavigation } from "./zhihu-answer-identity";
 import { WeightedLruCache } from "./weighted-lru-cache";
 import { compactText } from "../shared/text";
-import { assertPublicUrl, canonicalizeUrl, isTrustedLoopbackFeedUrl } from "../shared/url";
+import { assertPublicUrl, canonicalizeContentUrl, canonicalizeUrl, isTrustedLoopbackFeedUrl } from "../shared/url";
 import type { Entry, ReaderArticle, ReaderLanguageVariant, Source } from "../shared/types";
 import { discoverFeedUrls, parseFeedForReading } from "./feed";
 import { abortError, awaitWithAbort, throwIfAborted, withRequestTimeout } from "./cancellation";
@@ -362,11 +362,13 @@ export class ArticleReader {
       if (options.feedBatch) options.feedBatch.last = { key, until: Date.now() + 20_000, value: parsed };
     }
     throwIfAborted(options.signal);
-    const requestedUrls = new Set([entry.canonicalUrl, canonicalizeUrl(entry.url)]);
+    // Historical database keys may spell a different article's current URL.
+    // Match the publisher's links using the same identity as collection.
+    const requestedUrl = canonicalizeContentUrl(entry.url);
     const { feed } = parsed;
     const item = feed.entries.find((candidate) => {
       try {
-        return requestedUrls.has(canonicalizeUrl(candidate.url));
+        return canonicalizeContentUrl(candidate.url) === requestedUrl;
       } catch {
         return false;
       }

@@ -1,5 +1,5 @@
 import { compactText } from "../shared/text";
-import { assertPublicUrl, canonicalizeUrl, toAbsoluteUrl } from "../shared/url";
+import { articleRoute, assertPublicUrl, canonicalizeUrl, toAbsoluteUrl } from "../shared/url";
 import type { ReaderLanguageVariant } from "../shared/types";
 import { htmlDocumentBaseUrl } from "./html-document-url";
 
@@ -123,7 +123,7 @@ function normaliseReaderVariantUrl(value: string | undefined, pageUrl: string): 
   if (!absolute) return undefined;
   try {
     const url = assertPublicUrl(absolute);
-    url.hash = "";
+    url.hash = articleRoute(url);
     return url.toString();
   } catch {
     return undefined;

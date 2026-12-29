@@ -1,3 +1,4 @@
+import { resolveArticleUrl } from "./content-url";
 import { decodeRewriteResult } from "../rewrite-document";
 import { ArticlePersistenceContentError } from "../library-write-contract";
 import type Database from "better-sqlite3";
@@ -243,8 +244,11 @@ export class ArticleStore {
     return Boolean(this.db.prepare("SELECT 1 FROM article_documents INDEXED BY article_documents_quality WHERE entry_id=? AND variant='' AND quality>=2").get(entryId));
   }
   hasOriginalForUrl(canonicalUrl: string): boolean {
-    return Boolean(this.db.prepare(`SELECT 1 FROM entries e JOIN article_documents d INDEXED BY article_documents_quality ON d.entry_id=e.id
-      WHERE e.canonical_url=? AND d.variant='' AND d.quality>=2`).get(canonicalUrl));
+    const find = this.db.prepare<[string], { canonical_url: string; original_url: string; saved: number }>(
+      `SELECT e.canonical_url, e.original_url, d.entry_id IS NOT NULL AS saved FROM entries e
+       LEFT JOIN article_documents d INDEXED BY article_documents_quality ON d.entry_id=e.id AND d.variant='' AND d.quality>=2
+       WHERE e.canonical_url=?`);
+    return Boolean(resolveArticleUrl(canonicalUrl, key => find.get(key)).row?.saved);
   }
 
   /** Copy only an exact resource/referrer match into an already owned row.

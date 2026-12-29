@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { canonicalizeContentUrl, isScourRssRedirectUrl } from "../../shared/url";
+import { withoutScourDeliveryQuery } from "./content-url";
 
 /** Call inside the same transaction that rekeys or merges the content rows. */
 export function rekeyDismissedContent(database: Database.Database, previous: string[], identity: string): void {
@@ -20,13 +20,12 @@ export function rekeyDismissedContent(database: Database.Database, previous: str
 
 /** Recover tombstones left behind by older Scour URL repairs, including absent cards. */
 export function normalizeLegacyDismissedIdentities(database: Database.Database): void {
-  const rows = database.prepare("SELECT canonical_identity FROM dismissed_contents").all() as Array<{ canonical_identity: string }>;
+  // Linked cards will be rekeyed by the same migration with their original
+  // URL as evidence. Do not leave an extra dismissal at the shorter path.
+  const rows = database.prepare(`SELECT canonical_identity FROM dismissed_contents d
+    WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.canonical_identity = d.canonical_identity)`).all() as Array<{ canonical_identity: string }>;
   for (const row of rows) {
-    let canonical: string;
-    try {
-      if (!isScourRssRedirectUrl(row.canonical_identity)) continue;
-      canonical = canonicalizeContentUrl(row.canonical_identity);
-    } catch { continue; }
-    if (canonical !== row.canonical_identity) rekeyDismissedContent(database, [row.canonical_identity], canonical);
+    const canonical = withoutScourDeliveryQuery(row.canonical_identity);
+    if (canonical) rekeyDismissedContent(database, [row.canonical_identity], canonical);
   }
 }
