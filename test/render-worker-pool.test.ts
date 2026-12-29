@@ -37,7 +37,13 @@ it("returns captures before cleanup and retires stalled workers without poisonin
   const pages = await Promise.all(Array.from({ length: 5 }, () => pool.render(robots as never, "https://example.com/article")));
   expect(pages).toHaveLength(5);
   expect(children).toHaveLength(5);
-  expect(children.slice(0, 4).every(c => c.kill.mock.calls.length === 1)).toBe(true);
+  // The fifth capture only requires one of two slots to have been released.
+  // Its peer may still be waiting for its own cleanup deadline.
+  const active = children.filter(child => child.connected);
+  expect(active.length).toBeGreaterThan(0);
+  expect(active.length).toBeLessThanOrEqual(2);
+  await vi.waitFor(() => expect(children.every(child => !child.connected)).toBe(true));
+  for (const child of children) expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
 });
 it("retains slots until process close and drains cleanup on shutdown", async () => {
   const { pool, children, robots } = fixture("hang");
