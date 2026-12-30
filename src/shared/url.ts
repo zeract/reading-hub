@@ -98,10 +98,15 @@ export function articleRoute(url: URL): string {
 function canonicalArticleUrl(rawUrl: string): URL {
   const url = new URL(rawUrl);
   url.hash = articleRoute(url);
-  for (const key of [...url.searchParams.keys()]) {
-    if (key.toLowerCase().startsWith("utm_") || TRACKING_PARAMS.includes(key.toLowerCase())) {
-      url.searchParams.delete(key);
-    }
+  if (url.search) {
+    const pairs = [...url.searchParams];
+    const retained = pairs.filter(([name]) => {
+      const key = name.toLowerCase();
+      return !key.startsWith("utm_") && !TRACKING_PARAMS.includes(key);
+    });
+    // A live searchParams.delete serializes the whole query on every call.
+    // Keep the original spelling when nothing changed, including bare keys.
+    if (retained.length !== pairs.length) url.search = new URLSearchParams(retained).toString();
   }
   // Only a single optional separator is an alias. Repeated separators are
   // empty path segments. Removing even one would change identity on replay.

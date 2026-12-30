@@ -842,7 +842,9 @@ it("observes a running background acquisition without a second fetch, even if on
   } finally { await f.close(); }
 });
 
-it("keeps the foreground original, media ownership and completed job when an older success arrives last", async () => {
+// 4dba6e8. The version that committed owns both the document and the image.
+// Neither a late result nor its failure classification may reopen acquisition.
+it.each(["original", "feed", 403, 503] as const)("keeps the foreground original, media and completed job after a late %s", async late => {
   const f = fixture();
   const pending = Promise.withResolvers<void>();
   try {
@@ -854,7 +856,8 @@ it("keeps the foreground original, media ownership and completed job when an old
     });
     const read = vi.spyOn(f.reader, "read").mockImplementationOnce(async () => {
       await pending.promise;
-      return page("old");
+      if (typeof late === "number") throw new HttpStatusError(late);
+      return late === "feed" ? { ...page("old"), contentMode: "feed_body" as const } : page("old");
     }).mockResolvedValueOnce(page("new"));
     const save = vi.spyOn(f.db.articles, "save");
     await f.library.start();
@@ -865,6 +868,7 @@ it("keeps the foreground original, media ownership and completed job when an old
     await f.library["worker"];
     expect(save).toHaveBeenCalledOnce();
     expect(f.db.articles.read(entry.id)).toMatchObject({ title: "new", savedAt: version });
+    expect(f.db.articles.read(entry.id, "", true)?.contentHtml).toContain("<p>new</p>");
     expect(f.db.articles.ownsImage(entry.id, "https://example.com/old.png")).toBe(false);
     expect(f.db.articles.image(entry.id, "https://example.com/new.png")).toBe(IMAGE);
     expect(f.db.articles.acquisitionState(entry)).toBe("done");

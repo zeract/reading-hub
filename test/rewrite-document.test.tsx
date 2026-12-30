@@ -2,7 +2,8 @@ import {expect,it} from "vitest";
 import {load} from "cheerio";
 import {renderToStaticMarkup} from "react-dom/server";
 import {rewriteText} from "../src/main/rewrite-content";
-import {rewriteCards} from "../src/main/rewrite-cards";
+import {articleDocumentFromHtml} from "../src/main/article-document";
+import {articleDocumentHtml} from "../src/shared/article-document";
 import {runRewritePipeline,makeRewriteSections} from "../src/main/rewrite-pipeline";
 import {AiMarkdownContent} from "../src/renderer/ai-markdown";
 import { extractReaderArticle } from "../src/main/reader-extraction";
@@ -24,7 +25,9 @@ it("preserves the complete article structure from safe HTML through generation i
 });
 it("does not classify normal linked headings, repeated prose or a gallery as a preview",()=>{
  const a=article(`<h2><a href="${url}">An authored section</a></h2><p>${prose}<a href="${url}">Read full story</a></p><figure><a href="${url}"><img src="https://example.com/plot.png"></a></figure>`);
- expect(rewriteCards(a.contentHtml)).toHaveLength(0);expect(rewriteText(a)).toContain('An authored section');expect(rewriteText(a)).toContain('![图片]');
+ const $=load(articleDocumentHtml(articleDocumentFromHtml(a.contentHtml)));
+ expect($(".reader-link-card")).toHaveLength(0);
+ expect(rewriteText(a)).toContain('An authored section');expect(rewriteText(a)).toContain('![图片]');
 });
 it("keeps raw HTML inert and correctly nests block quotes, lists, escaped table pipes and long fences",()=>{
  const text='> 1. Outer\n>    - Inner\n\n| A | B |\n| --- | --- |\n| a \\| b | `value` |\n\n````python\n```\n$x$\n````\n\n<script>alert(1)</script>';

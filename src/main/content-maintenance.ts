@@ -9,29 +9,23 @@ import type { ReadingDatabase } from "./database";
  */
 export const SOURCE_CONTENT_MAINTENANCE_REVISION = 2;
 
-export type ContentMaintenanceReport = {
+const emptyCounts = {
+  taxonomyEntriesRemoved: 0,
+  recruitmentEntriesRemoved: 0,
+  homepageUrlsRepaired: 0,
+  scourEntriesMerged: 0,
+  zhihuIdeasRemoved: 0,
+  zhihuPromotionsRemoved: 0
+};
+
+export type ContentMaintenanceReport = typeof emptyCounts & {
   inspectedSources: number;
   maintainedSources: number;
   skippedSources: number;
-  taxonomyEntriesRemoved: number;
-  recruitmentEntriesRemoved: number;
-  homepageUrlsRepaired: number;
-  scourEntriesMerged: number;
-  zhihuIdeasRemoved: number;
-  zhihuPromotionsRemoved: number;
   failures: Array<{ sourceId: string; message: string }>;
 };
 
-export type SourceMaintenanceResult = {
-  sourceId: string;
-  skipped: boolean;
-  taxonomyEntriesRemoved: number;
-  recruitmentEntriesRemoved: number;
-  homepageUrlsRepaired: number;
-  scourEntriesMerged: number;
-  zhihuIdeasRemoved: number;
-  zhihuPromotionsRemoved: number;
-};
+export type SourceMaintenanceResult = typeof emptyCounts & { sourceId: string; skipped: boolean };
 
 /**
  * Runs source-scoped, one-time repairs outside normal synchronization.
@@ -48,12 +42,7 @@ export class ContentMaintenance {
       inspectedSources: 0,
       maintainedSources: 0,
       skippedSources: 0,
-      taxonomyEntriesRemoved: 0,
-      recruitmentEntriesRemoved: 0,
-      homepageUrlsRepaired: 0,
-      scourEntriesMerged: 0,
-      zhihuIdeasRemoved: 0,
-      zhihuPromotionsRemoved: 0,
+      ...emptyCounts,
       failures: []
     };
     for (const source of this.database.listSources()) {
@@ -124,25 +113,11 @@ export class ContentMaintenance {
 }
 
 function emptyResult(sourceId: string, skipped: boolean): SourceMaintenanceResult {
-  return {
-    sourceId,
-    skipped,
-    taxonomyEntriesRemoved: 0,
-    recruitmentEntriesRemoved: 0,
-    homepageUrlsRepaired: 0,
-    scourEntriesMerged: 0,
-    zhihuIdeasRemoved: 0,
-    zhihuPromotionsRemoved: 0
-  };
+  return { sourceId, skipped, ...emptyCounts };
 }
 
 function addToReport(report: ContentMaintenanceReport, result: SourceMaintenanceResult): void {
-  report.recruitmentEntriesRemoved += result.recruitmentEntriesRemoved;
-  report.taxonomyEntriesRemoved += result.taxonomyEntriesRemoved;
-  report.homepageUrlsRepaired += result.homepageUrlsRepaired;
-  report.scourEntriesMerged += result.scourEntriesMerged;
-  report.zhihuIdeasRemoved += result.zhihuIdeasRemoved;
-  report.zhihuPromotionsRemoved += result.zhihuPromotionsRemoved;
+  for (const key of Object.keys(emptyCounts) as Array<keyof typeof emptyCounts>) report[key] += result[key];
 }
 
 function requiresMaintenance(source: Source): boolean {

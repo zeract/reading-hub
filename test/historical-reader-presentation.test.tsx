@@ -76,7 +76,7 @@ it("only navigates on an eligible activation, keeping the local body until a mat
   }
 });
 
-// 6adeb99 4167904 344f3bc
+// 6adeb99 4167904 344f3bc c3321d3
 it("retains both repeated figures across layout replay and ignores superseded loads in any completion order", async () => {
   const urls = blobUrls();
   const image = (id: string) => `<img src="https://publisher.example/${id}.png">`;

@@ -407,7 +407,11 @@ async function auditViewport(window, viewport, mathJaxSvg) {
       longLabels: (() => {
         const row = document.querySelector('.source-filter');
         const title = row.querySelector('.source-title');
-        const original = title.textContent;
+        const headings = [
+          [document.querySelector('.source-group-label > span'), document.querySelector('.source-group-heading em')],
+          [document.querySelector('.timeline > header h1'), document.querySelector('.timeline > header .count')]
+        ];
+        const originals = [title, ...headings.map(([label]) => label)].map(el => [el, el.textContent]);
         const status = document.createElement('span');
         status.className = 'source-health-indicator';
         status.textContent = '•';
@@ -419,18 +423,27 @@ async function auditViewport(window, viewport, mathJaxSvg) {
         try {
           const message = notice.querySelector('.notice-message');
           return ['来源', 'long_name_', '🔎'].every(token => {
-            title.textContent = message.textContent = token.repeat(512);
+            message.textContent = token.repeat(512);
+            for (const [label] of originals) label.textContent = message.textContent;
+            message.scrollTop = message.scrollHeight;
             const bounds = notice.getBoundingClientRect();
             const close = notice.querySelector('.notice-close').getBoundingClientRect();
             const undo = notice.querySelector('.action-button').getBoundingClientRect();
             const dot = status.getBoundingClientRect();
             return title.scrollWidth > title.clientWidth && title.getBoundingClientRect().right <= dot.left
               && dot.width > 0 && dot.right <= row.getBoundingClientRect().right
+              && headings.every(([label, count]) => label.scrollWidth > label.clientWidth && label.clientWidth > 0
+                && label.getBoundingClientRect().right <= count.getBoundingClientRect().left
+                && count.getBoundingClientRect().right <= count.parentElement.getBoundingClientRect().right + 1)
               && message.scrollHeight > message.clientHeight && message.scrollWidth <= message.clientWidth + 1
+              && message.scrollTop > 0 && Math.abs(message.scrollHeight - message.clientHeight - message.scrollTop) <= 1
               && message.getBoundingClientRect().right <= close.left && close.right <= bounds.right
               && message.getBoundingClientRect().bottom <= undo.top && undo.bottom <= bounds.bottom;
           });
-        } finally { title.textContent = original; status.remove(); notice.remove(); }
+        } finally {
+          for (const [label, text] of originals) label.textContent = text;
+          status.remove(); notice.remove();
+        }
       })(),
       sourceList: (() => {
         const row = document.querySelector('.source-filter')?.getBoundingClientRect();

@@ -1,3 +1,4 @@
+import { ENTRY_SELECT, type EntryRow } from "./entry-row";
 import { isRecruitmentUrl } from "../content-eligibility";
 import { articleUrlFromRow, resolveArticleUrl, withoutScourDeliveryQuery } from "./content-url";
 import { rekeyDismissedContent } from "./dismissed-content";
@@ -7,29 +8,7 @@ import { canonicalizeContentUrl, isTaxonomyUrl, isZhihuBusinessPromotionUrl } fr
 
 type SqliteDatabase = Database.Database;
 
-type RepairEntryRow = {
-  id: string;
-  source_id: string;
-  canonical_url: string;
-  original_url: string;
-  title: string;
-  author: string | null;
-  published_at: number | null;
-  summary: string | null;
-  image_url: string | null;
-  content_hash: string;
-  is_read: number;
-  is_favorite: number;
-  created_at: number;
-  ingestion_kind: "current" | "history";
-  observed_at: number | null;
-  provider_id: string | null;
-  external_id: string | null;
-  canonical_identity: string | null;
-  provider_label: string | null;
-};
-
-type SourceEntryRow = Pick<RepairEntryRow, "id" | "source_id">;
+type SourceEntryRow = Pick<EntryRow, "id" | "source_id">;
 
 /**
  * Removes content belonging to one source while preserving a shared content
@@ -111,22 +90,18 @@ export function deletePromotedZhihuFollowEntries(database: SqliteDatabase, sourc
  * read/favorite state and every source origin survive the consolidation.
  */
 export function repairScourRedirectEntries(database: SqliteDatabase, sourceId: string): number {
-  const sourceRows = database.prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary, image_url,
-    content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind
-    FROM entries WHERE source_id = ?`).all(sourceId) as RepairEntryRow[];
-  const findByCanonicalUrl = database.prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary, image_url,
-    content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind
-    FROM entries WHERE canonical_url = ?`);
+  const sourceRows = database.prepare(`${ENTRY_SELECT} WHERE source_id = ?`).all(sourceId) as EntryRow[];
+  const findByCanonicalUrl = database.prepare(`${ENTRY_SELECT} WHERE canonical_url = ?`);
   const repairs = sourceRows.flatMap(row => {
     const key = withoutScourDeliveryQuery(row.canonical_url);
     if (!key) return [];
     const logical = articleUrlFromRow({ ...row, canonical_url: key });
-    const resolved = resolveArticleUrl(logical, url => findByCanonicalUrl.get(url) as RepairEntryRow | undefined);
+    const resolved = resolveArticleUrl(logical, url => findByCanonicalUrl.get(url) as EntryRow | undefined);
     return [{ row, canonicalUrl: resolved.key }];
   });
   if (!repairs.length) return 0;
 
-  const groups = new Map<string, RepairEntryRow[]>();
+  const groups = new Map<string, EntryRow[]>();
   for (const repair of repairs) {
     const group = groups.get(repair.canonicalUrl) ?? [];
     group.push(repair.row);
@@ -149,7 +124,7 @@ export function repairScourRedirectEntries(database: SqliteDatabase, sourceId: s
 
   database.transaction(() => {
     for (const [canonicalUrl, candidates] of groups) {
-      const existing = findByCanonicalUrl.get(canonicalUrl) as RepairEntryRow | undefined;
+      const existing = findByCanonicalUrl.get(canonicalUrl) as EntryRow | undefined;
       const rows = existing && !candidates.some((candidate) => candidate.id === existing.id)
         ? [...candidates, existing]
         : candidates;
@@ -185,10 +160,10 @@ export function repairGenericHomepageEntryUrls(database: SqliteDatabase, source:
     return 0;
   }
   const candidates = database.prepare(`SELECT id, canonical_url, original_url, canonical_identity FROM entries WHERE source_id = ?`)
-    .all(source.id) as Array<Pick<RepairEntryRow, "id" | "canonical_url" | "original_url" | "canonical_identity">>;
+    .all(source.id) as Array<Pick<EntryRow, "id" | "canonical_url" | "original_url" | "canonical_identity">>;
   const updateEntry = database.prepare("UPDATE entries SET canonical_url = ?, original_url = ?, canonical_identity = ? WHERE id = ?");
   const updateOrigin = database.prepare("UPDATE entry_origins SET original_url = ? WHERE entry_id = ? AND source_id = ?");
-  const find = database.prepare<[string, string], Pick<RepairEntryRow, "canonical_url" | "original_url">>(
+  const find = database.prepare<[string, string], Pick<EntryRow, "canonical_url" | "original_url">>(
     "SELECT canonical_url, original_url FROM entries WHERE canonical_url = ? AND id != ?");
   const usedCanonicalUrls = new Set<string>();
   const repairs = candidates.flatMap((entry) => {
@@ -218,7 +193,7 @@ export function repairGenericHomepageEntryUrls(database: SqliteDatabase, source:
   return repairs.length;
 }
 
-function choosePreferredEntry(entries: RepairEntryRow[]): RepairEntryRow {
+function choosePreferredEntry(entries: EntryRow[]): EntryRow {
   // State has explicit precedence. Adding epoch milliseconds to quality scores
   // let a newer observation overwhelm even a saved or previously read card.
   return [...entries].sort((left, right) =>
@@ -232,7 +207,7 @@ function choosePreferredEntry(entries: RepairEntryRow[]): RepairEntryRow {
   )[0]!;
 }
 
-function mergeEntryState(entries: RepairEntryRow[], preferred: RepairEntryRow): {
+function mergeEntryState(entries: EntryRow[], preferred: EntryRow): {
   read: number;
   favorite: number;
   author: string | null;
@@ -244,8 +219,8 @@ function mergeEntryState(entries: RepairEntryRow[], preferred: RepairEntryRow): 
   ingestionKind: "current" | "history";
 } {
   const earliest = [...entries].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))[0]!;
-  const first = <T>(value: (entry: RepairEntryRow) => T | null | undefined): T | null => entries.map(value).find((item): item is T => item !== null && item !== undefined) ?? null;
-  const longest = (value: (entry: RepairEntryRow) => string | null): string | null => entries
+  const first = <T>(value: (entry: EntryRow) => T | null | undefined): T | null => entries.map(value).find((item): item is T => item !== null && item !== undefined) ?? null;
+  const longest = (value: (entry: EntryRow) => string | null): string | null => entries
     .map(value)
     .filter((item): item is string => Boolean(item))
     .sort((left, right) => right.length - left.length)[0] ?? null;

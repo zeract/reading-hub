@@ -29,6 +29,7 @@ function check(body: string, visible: string[], metadata = true) {
   expect(articleImageUrls(saved), body).toEqual(expectedUrls);
 }
 
+// 2e9b30a. Use the same URL for real content and empty, explicitly sized placeholders.
 it.each([false, true])("excludes explicitly tiny placeholders before selecting and registering covers (noscript %s)", noscript => {
   for (const width of [1, 0]) for (const height of [1, 0]) {
     for (const dimensions of [

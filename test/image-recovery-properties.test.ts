@@ -13,7 +13,7 @@ const image = "https://example.com/image.gif";
 const allow = () => new Response("User-agent: *\nAllow: /");
 const bytes = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 
-// e86340c, 292a080. A failed robots lookup can only reopen the policy check.
+// e86340c, 292a080, 2e9b30a. A failed robots lookup can only reopen the policy check.
 // Every subsequent outcome must still pass the normal image download guards.
 it.each([
   { policy: () => new Response(null, { status: 503 }), failure: "transient:robots_unavailable" },

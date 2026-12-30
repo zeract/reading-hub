@@ -2,28 +2,28 @@ import { createHash } from "node:crypto";
 import MarkdownIt from "markdown-it";
 import { createReaderMarkdown } from "../shared/markdown";
 import { mathAt } from "../shared/markdown-math";
+import { isEscapedDelimiter } from "../shared/tex";
 import { RewriteContentError } from "./rewrite-content";
 
 const markdown = new MarkdownIt({html:false});
 type Atom = { id:string; kind:"formula"|"image"|"code"|"reference"; source:string; range?:[number,number] };
 type Link = { id:string; label:string; destination:string };
 export interface ProtectedRewrite { text:string; atoms:Atom[]; links:Link[]; prefix:string }
-const escaped = (text:string, at:number) => { let n=0; while(at>0 && text[--at]==="\\") n++; return n%2===1; };
 
 /** Read a complete Markdown link, including escaped labels and balanced destinations. */
 export function rewriteLinkAt(text:string, start:number): {end:number; label:string; destination:string; image:boolean}|undefined {
   const image=text.startsWith("![",start); const begin=start+(image?1:0);
-  if(text[begin]!=="[" || escaped(text,start))return;
+  if(text[begin]!=="[" || isEscapedDelimiter(text,start))return;
   let depth=1, close=begin+1;
   for(;close<text.length;close++) {
-    if(escaped(text,close))continue;
+    if(isEscapedDelimiter(text,close))continue;
     if(text[close]==="[")depth++;
     if(text[close]==="]" && --depth===0)break;
   }
   if(text[close+1]!=="(")return;
   let end=close+2; depth=1; let angle=false;
   for(;end<text.length;end++) {
-    if(escaped(text,end))continue;
+    if(isEscapedDelimiter(text,end))continue;
     const c=text[end];
     if(c==="<")angle=true;else if(c===">")angle=false;
     else if(!angle && c==="(")depth++;
@@ -61,7 +61,7 @@ export function protectRewriteAssets(source:string, namespace=""): ProtectedRewr
       }
       continue;
     }
-    const math=!escaped(source,i)?mathAt(source,i):undefined;
+    const math=mathAt(source,i);
     if(math){atom("formula",math.end);continue;}
     text+=source[i++];
   }
@@ -80,34 +80,52 @@ function inlineCodeValue(source:string):string|undefined {
   const tokens=markdown.parseInline(source,{})[0]?.children;
   return tokens?.length===1 && tokens[0].type==="code_inline" ? tokens[0].content : undefined;
 }
+function literalKey(asset:Atom) {
+  const code=asset.kind==="code" ? inlineCodeValue(asset.source) : undefined;
+  return JSON.stringify([asset.kind,code===undefined ? "exact" : "inline",code ?? asset.source]);
+}
+
+type Edit = {start:number;end:number;text:string};
+/** Both scans advance past a match, so the edited source ranges never overlap. */
+function applyEdits(draft:string, edits:Edit[]) {
+  let text="", cursor=0;
+  for(const edit of edits.sort((a,b)=>a.start-b.start)) {
+    text+=draft.slice(cursor,edit.start)+edit.text;
+    cursor=edit.end;
+  }
+  return text+draft.slice(cursor);
+}
+
 /** Accept an unchanged Markdown asset as another explicit representation
  * of that block's asset. Only inline-code whitespace follows Markdown semantics;
  * other assets must match exactly. Never infer assets from prose or reassign foreign IDs. */
 function normalizeLiteralAssets(draft:string, material:ProtectedRewrite, strict:boolean):string {
-  const candidates=protectRewriteAssets(draft).atoms.filter(a=>a.range);
-  const value=(a:Atom)=>JSON.stringify([a.kind,a.kind==="code" && inlineCodeValue(a.source)!==undefined ? "inline" : "exact",a.kind==="code" ? inlineCodeValue(a.source) ?? a.source : a.source]);
-  const groups=new Map<string,Atom[]>();
+  // Parse each literal once. Keep both lists in source order so identical
+  // values are matched to missing occurrences in the same order as before.
+  const groups=new Map<string,{assets:Atom[];literals:Atom[]}>();
   for(const asset of material.atoms) {
-    const key=value(asset);
-    if(key!==undefined){const group=groups.get(key)||[];group.push(asset);groups.set(key,group);}
+    const key=literalKey(asset), group=groups.get(key);
+    if(group)group.assets.push(asset);
+    else groups.set(key,{assets:[asset],literals:[]});
   }
-  // A code block copied from context must not reappear in another prose block.
-  // Formula synthesis from explicit plain-text maths remains supported.
-  for(const candidate of candidates)if((candidate.kind==="code" || strict && ["image","reference"].includes(candidate.kind)) && !groups.has(value(candidate)))throw new RewriteAssetError("literal",candidate.kind,"unknown");
-  const edits:Array<{start:number;end:number;text:string}>=[];
-  for(const [key,assets] of groups) {
-    const missing=assets.filter(a=>!draft.includes(`⟦${a.id}⟧`));
-    const literals=candidates.filter(a=>value(a)===key);
+  for(const candidate of protectRewriteAssets(draft).atoms) {
+    if(!candidate.range)continue;
+    const group=groups.get(literalKey(candidate));
+    if(group)group.literals.push(candidate);
+    else if(candidate.kind==="code" || strict && (candidate.kind==="image" || candidate.kind==="reference"))
+      throw new RewriteAssetError("literal",candidate.kind,"unknown");
+  }
+  const edits:Edit[]=[];
+  for(const {assets,literals} of groups.values()) {
     if(!literals.length)continue;
+    const missing=assets.filter(a=>!draft.includes(`⟦${a.id}⟧`));
     if(literals.length>missing.length)throw new RewriteAssetError(assets[0].id,assets[0].kind,"duplicate");
     // An incomplete/ambiguous set remains a failure; do not guess where other
     // copies belong or repair an altered identifier such as intent.md -> spec.md.
     if(literals.length!==missing.length)continue;
     literals.forEach((literal,i)=>edits.push({start:literal.range![0],end:literal.range![1],text:`⟦${missing[i].id}⟧`}));
   }
-  let result=draft;
-  for(const edit of edits.sort((a,b)=>b.start-a.start))result=result.slice(0,edit.start)+edit.text+result.slice(edit.end);
-  return result;
+  return applyEdits(draft,edits);
 }
 
 /** Model-facing links use ordinary Markdown with a source-owned ID as destination.
@@ -125,16 +143,18 @@ export function rewriteModelText(material:ProtectedRewrite):string {
 /** Normalize explicit Markdown links only. Never infer an anchor from nearby prose.
  * Exact source URLs are accepted as well as IDs; unknown destinations cannot enter a draft. */
 function normalizeModelLinks(draft:string, material:ProtectedRewrite):string {
-  const opaque=protectRewriteAssets(draft).atoms.filter(a=>a.range);
+  if(!draft.includes("["))return draft;
+  const opaque=new Map<number,number>();
+  for(const {range} of protectRewriteAssets(draft).atoms)if(range)opaque.set(...range);
   const found:Array<{start:number;end:number;label:string;destination:string}>=[];
   for(let i=0;i<draft.length;) {
-    const atom=opaque.find(a=>a.range![0]===i);
-    if(atom){i=atom.range![1];continue;}
+    const end=opaque.get(i);
+    if(end!==undefined){i=end;continue;}
     const link=rewriteLinkAt(draft,i);
     if(link && !link.image){found.push({start:i,...link});i=link.end;}else i++;
   }
   const used=new Set(material.links.filter(l=>draft.includes(`⟦${l.id}⟧`) || draft.includes(`⟦/${l.id}⟧`)).map(l=>l.id));
-  const edits:Array<{start:number;end:number;text:string}>=[];
+  const edits:Edit[]=[];
   // Claim explicit IDs first so identical original URLs cannot steal their occurrence.
   for(const candidate of [...found].sort((a,b)=>Number(material.links.some(l=>l.id===b.destination))-Number(material.links.some(l=>l.id===a.destination)))) {
     const matches=material.links.filter(l=>l.id===candidate.destination || l.destination===candidate.destination);
@@ -144,17 +164,17 @@ function normalizeModelLinks(draft:string, material:ProtectedRewrite):string {
     used.add(link.id);
     edits.push({start:candidate.start,end:candidate.end,text:`⟦${link.id}⟧${candidate.label}⟦/${link.id}⟧`});
   }
-  let result=draft;
-  for(const edit of edits.sort((a,b)=>b.start-a.start))result=result.slice(0,edit.start)+edit.text+result.slice(edit.end);
-  return result;
+  return applyEdits(draft,edits);
 }
 
 /** Local structural validation; no extra model roundtrip, no arbitrary text-to-link guesses. */
 export function restoreRewriteAssets(draft:string, material:ProtectedRewrite, modelOutput=false):string {
   const invalid=(id:string,kind:string,reason:AssetFailure):never=>{throw new RewriteAssetError(id,kind,reason);};
   let result=normalizeLiteralAssets(modelOutput ? normalizeModelLinks(draft,material) : draft,material,modelOutput);
-  if(modelOutput)for(const match of result.matchAll(/⟦[^⟦⟧]+⟧/g)) {
-    if(!material.text.includes(match[0]))invalid(material.prefix,"marker","unknown");
+  if(modelOutput) {
+    const marker=/⟦[^⟦⟧]+⟧/g;
+    const expected=new Set(material.text.match(marker));
+    for(const match of result.matchAll(marker))if(!expected.has(match[0]))invalid(material.prefix,"marker","unknown");
   }
   for(const link of material.links) {
     const open=`⟦${link.id}⟧`,close=`⟦/${link.id}⟧`;

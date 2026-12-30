@@ -175,14 +175,17 @@ it("keeps cards, supplied body, collection state and checkpoint in one worker tr
   expect(db.getEntry(entry.id)).toBeUndefined();expect(db.getSource(source.id)?.etag).toBeUndefined();expect(db.getCheckpoint(subscription.id)).toBeUndefined();expect(db.getCollectionKind(source.id)).toBe("initial");
  }finally{await worker.close();db.close();}
 });
-it("routes Feed bodies to their own URL through a failed and retried legacy-key collision", async () => {
+// 514c86d, 10102cb. Legacy identity collisions must not split the Feed
+// documents, cards, validators or checkpoint across transaction outcomes.
+it.each([2, 3, 5])("keeps distinct Feed bodies through rollback and replay with %i trailing slashes", async count => {
   const { contentNormalizer } = await import("../src/main/content-normalizer");
-  const file = path.join(directory, "url-collision.sqlite");
+  const file = path.join(directory, "url-collision-" + count + ".sqlite");
   const db = new ReadingDatabase(file);
   const source = db.createSource({ url: "https://example.org/feed", title: "Feed", kind: "rss", pollingEnabled: true });
   const subscription = db.getSubscriptionForSource(source.id)!;
   const candidate = (path: string) => contentNormalizer.normalize({ url: "https://example.org" + path, title: path }, source);
-  const old = candidate("/a///"), fresh = candidate("/a//"), last = candidate("/other");
+  const pathWithEmptySegments = "/a" + "/".repeat(count);
+  const old = candidate(pathWithEmptySegments + "/"), fresh = candidate(pathWithEmptySegments), last = candidate("/other");
   const snapshot = (entry: typeof old) => withArticleDocument({
     entryId: entry.id, url: entry.url, title: entry.title, renderProfile: "standard",
     contentMode: "feed_body", contentHtml: "<p>Body for " + entry.title + "</p>"
@@ -522,6 +525,7 @@ it("refuses writes when a fresh handoff scan uncovers a foreign key violation", 
   expectStoredVisit(file, 101, 1);
 });
 
+// c528061. A successful preview of one database may not authorize another.
 it.each(["mtime", "replacement", "external WAL commit"])("does not admit %s as harmless status-time drift", async fault => {
   const { file, reader } = await fastPreviewWithVisit();
   let external: Sqlite.Database | undefined;

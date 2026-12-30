@@ -18,6 +18,7 @@ function glyphs(html: string) {
   return $("use").toArray().map(node => $(node).attr("href")!.replace(/^#MJX-\d+-/, ""));
 }
 
+// 2378035. A local recovery must handle repeated calls without registering a macro.
 it.each([false, true])("recovers a repeated undefined function in scientific documents (display %s)", async display => {
   for (const name of ["Var", "customScore", "Frob"]) {
     for (const [open, close] of [["(", ")"], [" \\left(", "\\right)"]]) {

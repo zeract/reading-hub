@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { FormulaDocument, renderMath, renderMathAsync } from "../src/main/reader-formulas";
 import { selectInlineLanguages } from "../src/main/reader-inline-languages";
 
-// 1320df6, 4672da7. IR order is deliberately different from DOM order.
+// 1320df6, 4672da7, c3321d3. IR order is deliberately different from DOM order.
 // Generate all occurrence vectors over {absent, unique, duplicated}.
 it("partitions formula records by ownership and multiplicity, with one root scan per render", async () => {
   const formulas = new FormulaDocument();
@@ -46,7 +46,7 @@ it("never installs a formula into a detached ancestor or across render retries",
   }
 });
 
-// 8c76012. Controls associate by exact authored ID, never CSS syntax or position.
+// 8c76012, c3321d3. Controls associate by exact authored ID, never CSS syntax or position.
 it("selects each declared language independently of section count, control order and punctuation in IDs", () => {
   const url = "https://example.org/article";
   for (const size of [0, 1, 200]) for (const id of ["a", "panel[0]:zh", "constructor", "a.#b"]) {

@@ -1,6 +1,5 @@
-import { load } from "cheerio";
+import type { load } from "cheerio";
 
-export interface RewriteCard { url:string; title:string; labels:string[]; destinations:string[] }
 /** UI actions may have been translated literally in legacy drafts; they are never article titles. */
 export function isRewriteCardAction(value:string):boolean {
   return /^(?:read (?:full (?:story|article)|more)|continue reading|阅读(?:全文|更多|(?:完整|全部)(?:文章|故事|内容))|继续阅读)$/i.test(value.trim().replace(/\s+/g," "));
@@ -9,8 +8,7 @@ const metadata = /^(?:[·•.\s]*)(?:(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}\s*年\
 const headingSelector = "h1,h2,h3,h4,h5,h6";
 
 /** Collapse a composed preview, never deduplicate links across the document. Works on sanitized DOM. */
-export function normalizeRewriteCards($:ReturnType<typeof load>, mode:"collapse"|"mark"="collapse"): RewriteCard[] {
-  const cards:RewriteCard[]=[];
+export function normalizeRewriteCards($:ReturnType<typeof load>, mode:"collapse"|"mark"="collapse"): void {
   $(headingSelector).each((_i,node)=>{
     const heading=$(node), link=heading.closest("a[href]"), url=link.attr("href"), title=heading.text().trim();
     if(!url?.startsWith("https://") || !title)return;
@@ -28,12 +26,7 @@ export function normalizeRewriteCards($:ReturnType<typeof load>, mode:"collapse"
       }
     }
     if(!chosen)return;
-    const labels=chosen.find("a").toArray().map(a=>$(a).text().trim()).filter(Boolean);
-    cards.push({url,title,labels:[...new Set(labels)],destinations:[...new Set(chosen.find("a[href]").toArray().map(a=>$(a).attr("href")!))]});
     if(mode==="mark")chosen.attr("data-reader-card","true");
     else chosen.replaceWith($("<p>").append($("<a>").attr("href",url).text(title)));
   });
-  return cards;
 }
-
-export function rewriteCards(html:string):RewriteCard[] {return normalizeRewriteCards(load(html));}

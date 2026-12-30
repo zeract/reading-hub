@@ -25,7 +25,11 @@ const VISIBLE_OWNER = "NOT EXISTS(SELECT 1 FROM dismissed_contents WHERE canonic
 const ELIGIBLE = `EXISTS(SELECT 1 FROM entries e JOIN sources s ON s.id=e.source_id
   JOIN subscriptions sub ON sub.source_id=s.id
   WHERE e.id=article_acquisitions.entry_id AND ${ACTIVE_OWNER} AND ${VISIBLE_OWNER})`;
-const DUE = `(state='pending' OR state='failed' AND next_attempt_at<=?) AND attempts<3 AND ${ELIGIBLE}`;
+// A permanent failure also has state='failed' but no deadline. Let SQLite
+// seek the retry index by deadline instead of walking all such failures.
+// likely() is only a planner hint; older libraries can still use other indexes.
+const RETRY = "likely(state='failed') AND next_attempt_at IS NOT NULL";
+const DUE = `(state='pending' OR ${RETRY} AND next_attempt_at<=?) AND attempts<3 AND ${ELIGIBLE}`;
 type CommitResult = "saved" | "current" | "stale" | "unchanged";
 export type AcquisitionRecord = { entry_id: string; state: string; attempts: number };
 const MAX_DOCUMENT_BYTES = 24_000_000;
@@ -332,7 +336,7 @@ export class ArticleStore {
   }
   nextAcquisitionRetry(): number | undefined {
     return (this.db.prepare(`SELECT MIN(next_attempt_at) AS due FROM article_acquisitions
-      WHERE state='failed' AND attempts<3 AND next_attempt_at IS NOT NULL AND ${ELIGIBLE}`).get() as { due: number | null }).due ?? undefined;
+      WHERE ${RETRY} AND attempts<3 AND ${ELIGIBLE}`).get() as { due: number | null }).due ?? undefined;
   }
   beginMedia(row: MediaRecord): boolean {
     return Boolean(this.db.prepare("UPDATE article_media SET state='running',attempts=attempts+1 WHERE entry_id=? AND url=? AND state='pending'").run(row.entry_id, row.url).changes);

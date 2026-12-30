@@ -1,57 +1,6 @@
 import { inlineDollarMathAt, isEscapedDelimiter } from "./tex";
 
-export type AiMathSegment =
-  | { type: "text"; value: string }
-  | { type: "math"; tex: string; displayMode: boolean };
-
 type MathMatch = { tex: string; displayMode: boolean; end: number };
-
-/**
- * Split a model response into plain text and a deliberately small, predictable
- * subset of TeX delimiters. The plain text stays a React text node; only HTML
- * produced by KaTeX is ever inserted as markup.
- */
-export function tokenizeAiMath(input: string): AiMathSegment[] {
-  const segments: AiMathSegment[] = [];
-  let text = "";
-  let index = 0;
-  let fencedCode = false;
-
-  const pushText = () => {
-    if (text) segments.push({ type: "text", value: text });
-    text = "";
-  };
-
-  while (index < input.length) {
-    if (input.startsWith("```", index)) {
-      fencedCode = !fencedCode;
-      text += "```";
-      index += 3;
-      continue;
-    }
-    // Inline Markdown code is equally literal: a `$` or `\begin` within it
-    // must not be promoted into TeX before the Markdown renderer sees it.
-    if (!fencedCode && input[index] === "`") {
-      const close = input.indexOf("`", index + 1);
-      if (close > index + 1 && !input.slice(index + 1, close).includes("\n")) {
-        text += input.slice(index, close + 1);
-        index = close + 1;
-        continue;
-      }
-    }
-    const match = fencedCode ? undefined : mathAt(input, index);
-    if (!match) {
-      text += input[index];
-      index += 1;
-      continue;
-    }
-    pushText();
-    segments.push({ type: "math", tex: match.tex, displayMode: match.displayMode });
-    index = match.end;
-  }
-  pushText();
-  return segments;
-}
 
 export function mathAt(input: string, index: number): MathMatch | undefined {
   if (input[index] !== "$" && input[index] !== "\\") return;

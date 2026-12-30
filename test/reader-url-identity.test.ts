@@ -7,6 +7,7 @@ import { parseFeedForSync } from "../src/main/feed";
 import { feedDocumentMode } from "../src/main/feed-document";
 import { HttpStatusError, type PublicHttpClient } from "../src/main/http";
 import type { Entry, Source } from "../src/shared/types";
+import { canonicalizeContentUrl, canonicalizeUrl } from "../src/shared/url";
 
 const origin = "https://journal.example";
 const feed = origin + "/feed";
@@ -20,6 +21,27 @@ const paths = [
 const entry = (path: string, canonical: string) => ({
   id: "item", sourceId: "source", title: "Article", url: origin + path, canonicalUrl: origin + canonical
 } as Entry);
+
+// 514c86d. The expected keys come from the article path and route, independent
+// of URL normalization, the number of imports, and the order of tracker fields.
+it("preserves every empty path segment and route through repeated normalization", () => {
+  const suffixes = ["", "/", "//", "///", "////", "%2F", "%2F/", "%2F//"];
+  const routes = ["", "#section", "#/one", "#/two", "#!/one", "#!/two", "#/one?utm_source=inside"];
+  const query = "?ref=journal&part=2&part=1";
+  for (const suffix of suffixes) for (const route of routes) {
+    const path = "/article" + suffix;
+    const key = suffix === "/" ? "/article" : suffix === "%2F/" ? "/article%2F" : path;
+    const expected = origin + key + query + (route === "#section" ? "" : route);
+    for (const fields of [query, query + "&utm_medium=feed", "?FBCLID=1&" + query.slice(1)]) {
+      const url = origin + path + fields + route;
+      for (const normalize of [canonicalizeUrl, canonicalizeContentUrl]) {
+        const once = normalize(url);
+        expect(once, url).toBe(expected);
+        expect(normalize(once), url).toBe(expected);
+      }
+    }
+  }
+});
 
 it("preserves sparse RSS articles across repeated navigation cleanup on each distinct Feed path", async () => {
   const endpoints = [feed, feed + "//", feed + "///"];

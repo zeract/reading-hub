@@ -38,7 +38,7 @@ it("restores protected assets before checkpointing in one model call",async()=>{
  const saved:string[][]=[];let calls=0;
  const r=await runRewritePipeline('Read [a report](<https://example.com/a>) and $x_1$.','Test',async(_stage,prompt)=>{
   calls++;const material=JSON.parse(prompt);return JSON.stringify({blocks:material.section.blocks}).replace('a report','一份报告');
- },new AbortController().signal,undefined,{save:d=>saved.push(d)});
+ },new AbortController().signal,undefined,{save:d=>{saved.push(d);}});
  expect(calls).toBe(1);expect(r.markdown).toBe('Read [一份报告](<https://example.com/a>) and $x_1$.');expect(saved[0][0]).toBe(r.markdown);expect(r.markdown).not.toContain('⟦RH');
 });
 it("protects formulas inside translated link labels",()=>{
@@ -101,4 +101,19 @@ it("keeps links inside code opaque and numbered references bound to their origin
  const p=protectRewriteAssets('Code `[x](https://example.com/x)` then [7](https://example.com/#eq7), [guide](https://example.com/g).','B5');
  const text=p.text.replace(`⟦${p.links[0].id}⟧guide⟦/${p.links[0].id}⟧`,'[指南](B5_L1)');
  expect(restoreRewriteAssets(text,p,true)).toContain('`[x](https://example.com/x)` then [7](https://example.com/#eq7), [指南](<https://example.com/g>)');
+});
+
+// f903012, da1469f — one literal or marker per occurrence, even when
+// several different source spellings share one inline-code value.
+it("reconciles repeated and distinct literal assets without crossing kinds", () => {
+ const values = ["` id `", "``id``", "`β`", "$x$", "![a](<https://example.org/a>)", "[1](<https://example.org/#one>)"];
+ const source = values.join(" / ");
+ const block = protectRewriteAssets(source, "B1");
+ expect(block.atoms).toHaveLength(values.length);
+ for (let mask = 0; mask < 1 << values.length; mask++) {
+   const draft = values.map((value, i) => (mask & (1 << i)) ? "⟦" + block.atoms[i].id + "⟧" : value).join(" / ");
+   expect(restoreRewriteAssets(draft, block, true)).toBe(source);
+   expect(() => restoreRewriteAssets(draft + " `id`", block, true)).toThrow("duplicate");
+   expect(() => restoreRewriteAssets(draft + " `foreign`", block, true)).toThrow("unknown");
+ }
 });

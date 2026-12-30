@@ -58,6 +58,7 @@ beforeAll(() => { db = new ReadingDatabase(":memory:"); sourceId = populate(db, 
 afterAll(() => db.close());
 
 describe("publication timeline indexing", () => {
+  // a470fb5, a5d17b9. The comparator also applies to source-filtered subsets.
   it("keeps the legacy comparator for nulls, timestamp ties and later publication updates", () => {
     const database = new ReadingDatabase(":memory:");
     try {
@@ -109,6 +110,7 @@ describe("publication timeline indexing", () => {
     expect(db.listEntryPage(query).entries).toEqual(entries.slice(offset, offset + 100));
   });
 
+  // 5caa5cc
   it.each(["current", "history"] as const)("seeks directly to an older %s collection page", (collection) => {
     const query: EntryPageQuery = { collection, sort: "collected", pageSize: 100 };
     // Jump near the end of the library; a small LIMIT alone does not prevent
@@ -186,6 +188,54 @@ describe("publication timeline indexing", () => {
     if (mode === "continuation") query.cursor = db.listEntryPage(query).nextCursor;
     const plan = pagePlan(db, query);
     expect(plan.filter((row) => /TEMP B-TREE/i.test(row.detail))).toEqual([]);
+  });
+
+  it("collects a small source once, including shared, repeated and origin-less cards", () => {
+    const database = new ReadingDatabase(":memory:");
+    try {
+      const main = populate(database, 1_000);
+      const other = database.createSource({ title: "other", kind: "rss", url: "https://example.org/other", pollingEnabled: true });
+      const rows = database.listEntries({ sourceId: main, limit: 7 });
+      const native = raw(database);
+      // Include a legacy primary card without an origin, multiple aliases for a
+      // shared card, and a primary card that has both kinds of evidence.
+      native.prepare("UPDATE entries SET source_id=? WHERE id IN (?,?)").run(other.id, rows[1].id, rows[4].id);
+      native.prepare("DELETE FROM entry_origins WHERE entry_id=?").run(rows[1].id);
+      const expected = [rows[1], rows[2], rows[4], rows[6]];
+      for (const index of [2, 4, 6]) for (const externalId of ["x", "y"]) {
+        database.saveEntries([{ ...rows[index], sourceId: other.id, externalId }]);
+      }
+      for (const stats of [false, true]) {
+        if (stats) native.exec("ANALYZE");
+        const query = { sourceId: other.id, pageSize: 2 };
+        const first = database.listEntryPage(query);
+        const second = database.listEntryPage({ ...query, cursor: first.nextCursor });
+        expect([...first.entries, ...second.entries].map(e => e.id)).toEqual(expected.map(e => e.id));
+        expect(second.nextCursor).toBeUndefined();
+        const plan = pagePlan(database, query).map(r => r.detail).join("\n");
+        expect(plan).toMatch(/SEARCH entries USING INDEX .*\(id=\?\)/);
+        expect(plan).toContain("entry_origins_source");
+        expect(plan).not.toMatch(/SCAN entry_origins|SCAN entries USING INDEX entries_publication_order/);
+      }
+      // Extra origins of one card move the source across the plan boundary.
+      // Neither the page cursor nor membership may depend on this multiplicity.
+      const aliases = native.prepare("SELECT COUNT(*) FROM entry_origins WHERE source_id=?").pluck();
+      for (const size of [99, 100, 101]) {
+        const count = Number(aliases.get(other.id));
+        database.saveEntries(Array.from({ length: size - count }, (_, i) => ({
+          ...rows[2], sourceId: other.id, externalId: "alias-" + (count + i)
+        })));
+        expect(aliases.get(other.id)).toBe(size);
+        for (const sort of ["published", "collected"] as const) {
+          const query = { sourceId: other.id, pageSize: 2, sort };
+          const order = sort === "collected" ? [...expected].sort((a,b) => b.createdAt - a.createdAt) : expected;
+          const page = database.listEntryPage(query);
+          const rest = database.listEntryPage({ ...query, cursor: page.nextCursor });
+          expect([...page.entries, ...rest.entries].map(e => e.id)).toEqual(order.map(e => e.id));
+          expect(rest.nextCursor).toBeUndefined();
+        }
+      }
+    } finally { database.close(); }
   });
 
   it.each([8, 9])("upgrades a v%s database atomically without changing retained data", (version) => {

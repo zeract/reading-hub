@@ -1,6 +1,5 @@
 import katex from "katex";
 import { normalizeTeXText } from "../shared/tex";
-export { tokenizeAiMath } from "../shared/markdown-math";
 
 /** Render only trusted KaTeX output. The fallback is rendered as React text. */
 export function renderAiTeX(tex: string, displayMode: boolean): { html?: string; fallback?: string } {

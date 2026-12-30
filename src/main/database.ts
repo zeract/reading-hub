@@ -50,6 +50,7 @@ import {
 } from "./persistence/legacy-content-repair";
 import { migrateDatabaseSchema } from "./persistence/schema";
 import { TODAY_PREVIEW_SIZE } from "../shared/today";
+import { ENTRY_SELECT, type EntryRow } from "./persistence/entry-row";
 import { afterEntryCursor, entryPageCursor, ENTRY_ORDER_BY } from "./persistence/entry-order";
 
 type SourceRow = {
@@ -79,28 +80,6 @@ type SourceRow = {
   account_id?: string | null;
   config_json?: string | null;
   metadata_revision?: number | null;
-};
-
-type EntryRow = {
-  ingestion_kind?: "current" | "history";
-  id: string;
-  source_id: string;
-  canonical_url: string;
-  original_url: string;
-  title: string;
-  author: string | null;
-  published_at: number | null;
-  summary: string | null;
-  image_url: string | null;
-  content_hash: string;
-  is_read: number;
-  is_favorite: number;
-  created_at: number;
-  observed_at?: number | null;
-  provider_id?: ConnectorId | null;
-  external_id?: string | null;
-  canonical_identity?: string | null;
-  provider_label?: string | null;
 };
 
 type AccountRow = {
@@ -165,17 +144,11 @@ function finiteTimestamp(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function boundedLimit(value: number | undefined): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-  return Math.max(1, Math.min(10_000, Math.floor(value)));
-}
-
 const DEFAULT_ENTRY_PAGE_SIZE = 100;
 const MAX_ENTRY_PAGE_SIZE = 200;
 const SOURCE_SELECT = "SELECT sources.*, COALESCE((SELECT subscribed FROM subscriptions WHERE source_id = sources.id), 1) AS subscribed FROM sources";
 const VISIBLE_ENTRY = "NOT EXISTS (SELECT 1 FROM dismissed_contents WHERE canonical_identity = COALESCE(entries.canonical_identity, entries.canonical_url))";
 const COLLECTED_ORDER_BY = "entries.created_at DESC, entries.id DESC";
-
 function boundedPageSize(value: number | undefined): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_ENTRY_PAGE_SIZE;
   return Math.max(1, Math.min(MAX_ENTRY_PAGE_SIZE, Math.floor(value)));
@@ -799,15 +772,16 @@ export class ReadingDatabase {
       : sourceOrQuery ?? { limit: legacyLimit };
     const filter = this.entryFilter(query);
     if (!filter) return [];
-    const { conditions, parameters } = filter;
-    const limit = boundedLimit(query.limit);
-    const statement = this.db.prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary,
-      image_url, content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind
-      FROM entries${conditions.length ? ` WHERE ${conditions.join(" AND ")}` : ""}
-      ORDER BY ${query.sort === "collected" ? COLLECTED_ORDER_BY : ENTRY_ORDER_BY}${limit ? " LIMIT ?" : ""}`);
+    const limit = query.limit !== undefined && Number.isFinite(query.limit)
+      ? Math.max(1, Math.min(10_000, Math.floor(query.limit))) : undefined;
+    return this.withOrigins(this.entryRows(query, filter.conditions, filter.parameters, limit).map(entryFromRow));
+  }
+
+  private entryRows(query: Pick<EntryListQuery, "sort">, conditions: string[], parameters: Array<string | number>, limit?: number): EntryRow[] {
+    const order = query.sort === "collected" ? COLLECTED_ORDER_BY : ENTRY_ORDER_BY;
     if (limit) parameters.push(limit);
-    const rows = statement.all(...parameters) as EntryRow[];
-    return this.withOrigins(rows.map(entryFromRow));
+    return this.db.prepare(`${ENTRY_SELECT} WHERE ${conditions.join(" AND ")} ORDER BY ${order}${limit ? " LIMIT ?" : ""}`)
+      .all(...parameters) as EntryRow[];
   }
 
   /**
@@ -845,11 +819,7 @@ export class ReadingDatabase {
       parameters.push(...cursor.parameters);
     }
     const pageSize = boundedPageSize(query.pageSize);
-    const rows = this.db.prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary,
-      image_url, content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind
-      FROM entries${conditions.length ? ` WHERE ${conditions.join(" AND ")}` : ""}
-      ORDER BY ${query.sort === "collected" ? COLLECTED_ORDER_BY : ENTRY_ORDER_BY} LIMIT ?`)
-      .all(...parameters, pageSize + 1) as EntryRow[];
+    const rows = this.entryRows(query, conditions, parameters, pageSize + 1);
     const pageRows = rows.slice(0, pageSize);
     const entries = this.withOrigins(pageRows.map(entryFromRow));
     const lastEntry = entries.at(-1);
@@ -922,9 +892,15 @@ export class ReadingDatabase {
     if (query.publishedOnly) conditions.push("entries.published_at IS NOT NULL");
     const parameters: Array<string | number> = [];
     if (query.sourceId) {
-      conditions.push(`(entries.source_id = ? OR EXISTS (
-        SELECT 1 FROM entry_origins WHERE entry_origins.entry_id = entries.id AND entry_origins.source_id = ?
-      ))`);
+      // A small source rarely fills a page. Gather its IDs in one sequential
+      // pass plus an indexed origin lookup instead of probing every timeline
+      // row. A full page can stop early in index order. The probe chooses
+      // only a plan: both queries include primary cards without an origin.
+      const large = this.db.prepare("SELECT 1 FROM entry_origins WHERE source_id=? LIMIT 1 OFFSET ?")
+        .get(query.sourceId, DEFAULT_ENTRY_PAGE_SIZE);
+      conditions.push(large
+        ? "(entries.source_id = ? OR EXISTS (SELECT 1 FROM entry_origins WHERE entry_id = entries.id AND source_id = ?))"
+        : "entries.id IN (SELECT id FROM entries WHERE source_id = ? UNION ALL SELECT entry_id FROM entry_origins WHERE source_id = ?)");
       parameters.push(query.sourceId, query.sourceId);
     }
     if (query.collection) {
@@ -1003,9 +979,7 @@ export class ReadingDatabase {
   }
 
   getEntry(entryId: string): Entry | undefined {
-    const row = this.db
-      .prepare(`SELECT id, source_id, canonical_url, original_url, title, author, published_at, summary,
-        image_url, content_hash, is_read, is_favorite, created_at, observed_at, provider_id, provider_label, external_id, canonical_identity, ingestion_kind FROM entries WHERE id = ? AND ${VISIBLE_ENTRY}`)
+    const row = this.db.prepare(`${ENTRY_SELECT} WHERE id = ? AND ${VISIBLE_ENTRY}`)
       .get(entryId) as EntryRow | undefined;
     return row ? this.withOrigins([entryFromRow(row)])[0] : undefined;
   }

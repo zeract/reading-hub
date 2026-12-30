@@ -83,6 +83,7 @@ it("cancels between scientific formulas through the shared inline conversion imp
     await rejected;
     expect(calls).toBe(1);
 });
+// f1f8cbb. A failed local worker job must not trigger a second network acquisition.
 it.each(["busy","timeout","failed","input_limit"] as const)("does not launch another browser fetch for local conversion %s",async kind=>{
  const {ArticleReader}=await import("../src/main/article-reader"),{ReaderConversionUnavailableError}=await import("../src/main/reader-conversion-errors"),{acquisitionFailure,acquisitionRetryAt}=await import("../src/main/article-acquisition");
  let browserReads=0,httpReads=0;
@@ -141,6 +142,7 @@ it("restores only independent saved fallbacks offline without changing the snaps
     } finally { await reader.close(); }
 });
 
+// 4d0830e. The saved source is part of rewrite identity even if the display changes.
 it("reopens saved inline fallbacks with explicit display delimiters as two block equations", async () => {
     const { structuredSourceHash } = await import("../src/main/document-rewrite");
     const { load } = await import("cheerio");
@@ -174,5 +176,49 @@ it("reopens saved inline fallbacks with explicit display delimiters as two block
       expect(exported).toBe(articleDocumentMarkdown(document));
       const roundTrip = load(articleDocumentHtml(articleDocumentFromMarkdown(exported)));
       expect(roundTrip(".katex-display annotation").map((_, el) => roundTrip(el).text()).get()).toEqual(expressions);
+    } finally { await reader.close(); }
+});
+
+// 4d0830e, 26bde05, 77f78b5. Count the rendered modes independently from
+// the wrappers on disk. A damaged neighbor retains its original presentation.
+it("restores mixed saved formulas independently of their mode, delimiter and order", async () => {
+    const { ArticleReader } = await import("../src/main/article-reader");
+    const { articleDocumentFromHtml } = await import("../src/main/article-document");
+    const { articleDocumentHtml } = await import("../src/shared/article-document");
+    const { structuredSourceHash } = await import("../src/main/document-rewrite");
+    const { load } = await import("cheerio");
+    const wrappers = [["$", "$", false], ["\\(", "\\)", false], ["$$", "$$", true], ["\\[", "\\]", true]] as const;
+    const cases = wrappers.flatMap(([open, close, display], index) =>
+      [false, true].flatMap(block => [false, true].map(damaged => {
+        const tex = "x_{" + index + "}" + (damaged ? "\u0007bad" : "");
+        const source = open + tex + close;
+        const cls = "reader-math-source" + (block ? " reader-math-source--block" : "");
+        return { html: '<code class="' + cls + '">' + source + '</code>', damaged, tex, source,
+          displayed: block || (display && !damaged) };
+      })));
+    const reader = new ArticleReader({} as never, {} as never, undefined, undefined, new ReaderConversionClient(file));
+    try {
+      for (const order of [cases, [...cases].reverse()]) {
+        const document = articleDocumentFromHtml(order.map(item => item.html).join(""));
+        const article = { entryId: entry.id, url: entry.url, title: entry.title, renderProfile: "standard" as const,
+          contentHtml: "", document, formulaDiagnostics: {
+            total: 16, semantic: 16, mathJaxScript: 0, mathJaxFrame: 0, text: 0, display: 8, rendered: 0, fallback: 16,
+            dropped: 0, displayRendered: 0, displayFallback: 8, displayDropped: 0, formulaRenderPolicy: "standard" as const
+          } };
+        const original = JSON.stringify(article);
+        const result = await reader.presentSavedArticle(entry, article);
+        expect(result.formulaDiagnostics).toEqual({ ...article.formulaDiagnostics,
+          rendered: 8, fallback: 8, display: 10, displayRendered: 6, displayFallback: 4 });
+        expect(result.document!.children.map(n => n.id)).toEqual(document.children.map(n => n.id));
+        expect(structuredSourceHash(result.document!)).toBe(structuredSourceHash(document));
+        const $ = load(articleDocumentHtml(result.document!), {}, false);
+        const actual = $.root().children().toArray().map(el => [
+          $(el).is(".katex-display,.reader-math-source--block"),
+          $(el).is("code") ? $(el).text() : $(el).find("annotation").text()
+        ]);
+        expect(actual).toEqual(order.map(c => [c.displayed, c.damaged ? c.source : c.tex]));
+        expect(await reader.presentSavedArticle(entry, result)).toEqual(result);
+        expect(JSON.stringify(article)).toBe(original);
+      }
     } finally { await reader.close(); }
 });

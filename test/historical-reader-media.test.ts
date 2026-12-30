@@ -50,6 +50,7 @@ describe("authored reader media", () => {
     }
   });
 
+  // c3321d3. Reusing a URL across two authored positions preserves both images.
   it("separates authored positions by text, paragraphs, captions and nested figures", () => {
     const img = '<img src="plot.png">';
     const fallback = `<noscript>${img}</noscript>`;

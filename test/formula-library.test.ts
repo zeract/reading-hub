@@ -19,6 +19,7 @@ function inspect(html: string) {
   return { text: $("body").text(), tex: ordered.map(m => m.tex), modes: ordered.map(m => m.displayMode) };
 }
 
+// 26bde05. Only a source wrap is transparent to inline formula boundaries.
 it("pairs inline math across HTML soft wraps while preserving hard boundaries, price text and TeX comments", () => {
   for (const command of ["nu","nabla","theta"]) for (const soft of ["\n","\n  "]) {
     const tex = "\\" + command + " % comment" + soft + "+y";

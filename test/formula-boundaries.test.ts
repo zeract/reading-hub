@@ -20,6 +20,7 @@ function inspect(html: string) {
   return { $, ordered: ordered.map(({ tex, displayMode }) => [tex, displayMode]) };
 }
 
+// 2378035. An inner environment belongs to the enclosing authored pair.
 it("keeps one outer formula and preserves the complete inner source at every inline split", () => {
   for (const [open, close] of delimiters) for (const name of ["cases","array","aligned","matrix","align"]) {
     const tex = raw`f=\begin{${name}}x&y\\z&w\end{${name}}`;
@@ -97,6 +98,7 @@ it("keeps nested same-name environments and preexisting carriers atomic", () => 
   expect(ordered).toEqual([[tex,true],["z_i",false],["f",false]]);
 });
 
+// 4d0830e. Semantic carriers may contain complete, explicitly delimited input.
 it("decodes a single explicit delimiter pair in a semantic source exactly as in prose", () => {
   const tex = raw`\#E(\mathbb F_p)=p+1-a_p`;
   for (const [open, close] of delimiters) {
@@ -138,7 +140,7 @@ it("renders escaped punctuation and both subscripts inside a display carrier thr
   expect(block.find(".mathbb").text()).toBe("F");
 });
 
-// An inner environment used to become a separate token, including when two
+// 26bde05. An inner environment used to become a separate token, including when two
 // or more occurred in one inline expression. Count the authored outer pairs
 // independently of the parser and require every table in the rendered tree.
 it("preserves the ordered environments of each outer formula across soft wraps and neighboring pairs", async () => {
@@ -198,6 +200,7 @@ it("retains ambiguous malformed sources in place even beside valid examples", as
   }
 });
 
+// 77f78b5. A malformed declaration must not affect the following expression.
 it("isolates damaged controls before either renderer can consume them or install declarations", async () => {
   const renderer = new ScientificMathRenderer();
   const controls = Array.from({ length: 31 }, (_, i) => i + 1).filter(c => ![9, 10, 13].includes(c));

@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { queryObjects } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readResponseBytes } from "../src/main/byte-limit";
@@ -24,9 +25,13 @@ function fragmentedBody(text: string) {
   const body = new ReadableStream<Uint8Array>({
     pull(controller) {
       if (index === bytes.length) {
-        retained = queryObjects(TransportChunk, { format: "count" });
-        controller.close();
-        return;
+        // read() can call pull synchronously while the preceding copy still
+        // has temporary subarrays on the stack. Sample between turns, with
+        // the read still pending and the stream still open.
+        return setImmediate().then(() => {
+          retained = queryObjects(TransportChunk, { format: "count" });
+          controller.close();
+        });
       }
       const chunk = new TransportChunk(new ArrayBuffer(4096), 32, 1);
       chunk[0] = bytes[index++];
@@ -37,8 +42,20 @@ function fragmentedBody(text: string) {
 }
 
 describe("response fragmentation budgets", () => {
-  it("releases consumed transport views before EOF while preserving exact bytes", async () => {
-    const expected = "分块 🧪 café\n".repeat(80);
+  // 2e97312. A deliberately retaining consumer must trip the same probe.
+  it.each([3, 17])("detects %i pinned transport views before EOF", async (count) => {
+    const fixture = fragmentedBody("x".repeat(128));
+    const pinned: Uint8Array[] = [];
+    await readResponseBytes(new Response(fixture.body), chunk => {
+      if (pinned.length < count) pinned.push(chunk);
+    });
+    expect(fixture.retained()).toBeGreaterThanOrEqual(count);
+    expect(fixture.retained()).toBeLessThanOrEqual(count + 2);
+    expect(pinned).toHaveLength(count);
+  });
+
+  it.each([1, 80, 256])("releases consumed views and preserves exact bytes for %i repeats", async (repeats) => {
+    const expected = "分块 🧪 café\n".repeat(repeats);
     const fixture = fragmentedBody(expected);
     const result = await readResponseBytes(new Response(fixture.body), (_chunk, size) => {
       if (size > 8000) throw new Error("fixture limit");

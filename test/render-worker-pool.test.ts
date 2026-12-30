@@ -7,7 +7,7 @@ import { workerEnvironment, encodeRenderError, decodeRenderError } from "../src/
 
 const pools: RenderWorkerPool[] = [];
 afterEach(async () => { await Promise.all(pools.splice(0).map(pool => pool.close())); });
-function fixture(mode: "hang" | "normal" | "policy" | "crash" = "normal") {
+function fixture(mode: "hang" | "normal" | "policy" | "crash" = "normal", cleanupMs = 15) {
   const children: Array<EventEmitter & { connected: boolean; kill: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn> }> = [];
   const launch = () => {
     const child = Object.assign(new EventEmitter(), { connected: true, kill: vi.fn(), send: vi.fn() });
@@ -28,10 +28,38 @@ function fixture(mode: "hang" | "normal" | "policy" | "crash" = "normal") {
     setImmediate(() => child.emit("message", { type: "ready" }));
     return child as unknown as ChildProcess;
   };
-  const pool = new RenderWorkerPool(launch, 15, 2000); pools.push(pool);
+  const pool = new RenderWorkerPool(launch, cleanupMs, 2000); pools.push(pool);
   const robots = { assertAllowed: vi.fn().mockResolvedValue(undefined) };
   return { pool, children, robots };
 }
+// 5a26312, f1f8cbb. For each of three admissions, either of the two
+// workers can exit first. Deliver results before allowing any such exit.
+it("releases exactly one slot per close under every five-capture exit order", async () => {
+  for (let order = 0; order < 8; order++) {
+    const { pool, children, robots } = fixture("hang", 60_000);
+    const urls = Array.from({ length: 5 }, (_, i) => "https://example.com/" + i);
+    const captures = urls.map(url => pool.render(robots as never, url));
+    await Promise.all(captures.slice(0, 2));
+    for (let next = 2; next < urls.length; next++) {
+      expect(children).toHaveLength(next);
+      const active = children.filter(c => c.connected);
+      expect(active).toHaveLength(2);
+      const closing = active[(order >> (next - 2)) & 1];
+      closing.connected = false;
+      closing.emit("close", 0);
+      await captures[next];
+    }
+    expect((await Promise.all(captures)).map(page => page.url)).toEqual(urls);
+    const pending = children.filter(c => c.connected);
+    expect(pending).toHaveLength(2);
+    await pool.close();
+    for (const child of children) {
+      expect(child.connected).toBe(false);
+      expect(child.kill).toHaveBeenCalledTimes(pending.includes(child) ? 1 : 0);
+    }
+  }
+});
+
 it("returns captures before cleanup and retires stalled workers without poisoning subsequent jobs", async () => {
   const { pool, children, robots } = fixture("hang");
   const pages = await Promise.all(Array.from({ length: 5 }, () => pool.render(robots as never, "https://example.com/article")));
