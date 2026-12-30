@@ -453,6 +453,7 @@ type PreparedFormula = {
 };
 type FormulaRenderPlan = {
   formulas: PreparedFormula[];
+  slots: Pick<PreparedFormula, "record" | "anchors">[];
   equations: EquationIndex & { targets: Map<string, number | null> };
 };
 
@@ -476,7 +477,11 @@ function createFormulaRenderPlan(
   });
   // Missing markers must count as drops without moving earlier macro definitions.
   for (const record of formulas.records) if (!positions.has(record)) positions.set(record, []);
-  const prepared = Array.from(positions, ([record, anchors]): PreparedFormula => {
+  const slots = Array.from(positions, ([record, anchors]) => {
+    // A transport can decode TeX escapes into control characters. MathJax
+    // may silently typeset the remaining letters as variables. Keep the
+    // literal source at this anchor, outside both rendering and macro scope.
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(record.tex)) return { record, anchors };
     // MathJax's package loader directives are not mathematical content. The
     // local SVG renderer loads its supported extensions explicitly, while
     // KaTeX needs the directive removed before its safe path runs.
@@ -490,7 +495,9 @@ function createFormulaRenderPlan(
       macros: new Map(activeMacros)
     };
   });
+  const prepared = slots.filter((slot): slot is PreparedFormula => "macros" in slot);
   return {
+    slots,
     formulas: prepared,
     equations: collectEquationMetadata(prepared.map((item) => item.record))
   };
@@ -624,7 +631,7 @@ function installFormulaOutput(
     referenced.add(target);
   }
 
-  for (const item of plan.formulas) {
+  for (const item of plan.slots) {
     const { anchors } = item;
     // Formula tokens are an internal integrity boundary, not an instruction
     // supplied by remote text. A record must map to exactly one generated

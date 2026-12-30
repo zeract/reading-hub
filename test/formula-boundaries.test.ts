@@ -137,3 +137,87 @@ it("renders escaped punctuation and both subscripts inside a display carrier thr
   expect(block.find(".katex-html").text()).toContain("#");
   expect(block.find(".mathbb").text()).toBe("F");
 });
+
+// An inner environment used to become a separate token, including when two
+// or more occurred in one inline expression. Count the authored outer pairs
+// independently of the parser and require every table in the rendered tree.
+it("preserves the ordered environments of each outer formula across soft wraps and neighboring pairs", async () => {
+  const matrices = [
+    raw`\begin{bmatrix}a \\ b\end{bmatrix}`,
+    raw`\begin{pmatrix}c & d \\ e & f\end{pmatrix}`,
+    raw`\begin{cases}u & i=0 \\ v & i>0\end{cases}`
+  ];
+  const renderer = new ScientificMathRenderer();
+  for (const [open, close] of delimiters) {
+    const records: string[] = [];
+    const paragraphs: string[] = [];
+    let tables = 0;
+    for (const count of [1, 2, 3]) for (const first of [0, 1, 2]) {
+      const parts = Array.from({ length: count }, (_, i) => matrices[(first + i) % matrices.length]);
+      const tex = "v = \n" + parts.join(" +\n");
+      const gap = first === 0 ? "\nThen " : "，再取 ";
+      const html = "<p>$a$ before " + open + tex + close + gap + "$b$.</p>";
+      const { $, ordered } = inspect(html);
+      expect(ordered).toEqual([["a", false], [tex, open === "$$" || open === "\\["], ["b", false]]);
+      expect($("p").text()).toBe(" before " + gap + ".");
+      paragraphs.push(html);
+      records.push("a", tex, "b");
+      tables += count;
+    }
+    const result = await convertReaderContent({ kind: "feed", html: paragraphs.join(""), url, entry }, renderer);
+    const article = result!.article;
+    expect(article.formulaDiagnostics).toMatchObject({
+      total: records.length, rendered: records.length, dropped: 0, fallback: 0,
+      display: open === "$$" || open === "\\[" ? paragraphs.length : 0
+    });
+    const serialized = JSON.stringify(article.document);
+    expect(serialized).not.toContain("READING_HUB_MATH");
+    const $ = load(articleDocumentHtml(JSON.parse(serialized)));
+    expect($("annotation").toArray().map(el => $(el).text())).toEqual(records);
+    expect($("math mtable")).toHaveLength(tables);
+    $(".katex").remove();
+    expect($("p").toArray().map(el => $(el).text())).toEqual(
+      paragraphs.map((_, i) => i % 3 === 0 ? " before \nThen ." : " before ，再取 .")
+    );
+  }
+});
+
+it("retains ambiguous malformed sources in place even beside valid examples", async () => {
+  const renderer = new ScientificMathRenderer();
+  for (const invalid of ["\\unknownSymbol", "x_i}", "a \u0007pprox b"]) {
+    for (const [open, close] of delimiters) {
+      const html = "<p>$x_{i}$ before " + open + invalid + close + " after $x_{i}$.</p>";
+      const result = await convertReaderContent({ kind: "formulas", html, url, entry }, renderer);
+      expect(result!.article.formulaDiagnostics).toMatchObject({ total: 3, rendered: 2, fallback: 1, dropped: 0 });
+      const $ = load(articleDocumentHtml(result!.article.document!));
+      expect($(".reader-math-source").text()).toBe(invalid);
+      expect($("annotation").toArray().map(el => $(el).text())).toEqual(["x_{i}","x_{i}"]);
+      $(".katex,.reader-math-source").remove();
+      expect($("p").text()).toBe(" before  after .");
+    }
+  }
+});
+
+it("isolates damaged controls before either renderer can consume them or install declarations", async () => {
+  const renderer = new ScientificMathRenderer();
+  const controls = Array.from({ length: 31 }, (_, i) => i + 1).filter(c => ![9, 10, 13].includes(c));
+  for (const scientific of [false, true]) {
+    const damaged = controls.map(code => "p " + String.fromCharCode(code) + "word q");
+    if (scientific) damaged.unshift("\\def\\lost{z}a \u0007pprox b");
+    const control = scientific ? raw`\begin{align*}a&=b\end{align*}` : "a=b";
+    const first = '<script type="math/tex; mode=display">' + control + '</script>';
+    const middle = damaged.map(tex => '<script type="math/tex">' + tex + '</script>').join("");
+    const last = scientific ? "<p>$\\lost$</p>" : "";
+    const html = first + middle + last + "<p>$x\t+\ny$</p>";
+    const result = await convertReaderContent({ kind: "formulas", html, url, entry }, renderer);
+    const article = result!.article;
+    const expected = scientific ? [...damaged, "\\lost"] : damaged;
+    expect(article.formulaDiagnostics).toMatchObject({
+      formulaRenderPolicy: scientific ? "scientific-document" : "standard",
+      rendered: 2, displayRendered: 1, fallback: expected.length, dropped: 0
+    });
+    const $ = load(articleDocumentHtml(article.document!));
+    expect($(".reader-math-source").toArray().map(node => $(node).text())).toEqual(expected);
+    expect($("p").last().find(".katex,mjx-container")).toHaveLength(1);
+  }
+});
