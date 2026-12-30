@@ -12,6 +12,8 @@ import { canonicalizeContentUrl, canonicalizeUrl } from "../src/shared/url";
 const origin = "https://journal.example";
 const feed = origin + "/feed";
 const paths = [
+  { path: "/page?q=A%20B&utm_x=1", canonical: "/page?q=A%20B", other: "/page?q=A+B", undeclared: "/page?q=A%2BB" },
+  { path: "/page?draft&fbclid=abc", canonical: "/page?draft", other: "/page?draft=", undeclared: "/page?DRAFT" },
   { path: "/a//", canonical: "/a//", other: "/a", undeclared: "/a///" },
   ...["#/", "#!/"].map(route => ({
     path: "/app/" + route + "one", canonical: "/app" + route + "one",
@@ -71,16 +73,16 @@ it("preserves sparse RSS articles across repeated navigation cleanup on each dis
 // A legacy key can be one slash shorter than the article's actual URL.
 // No such key should authorize reading a different article's Feed body.
 it.each([
-  ...paths,
-  { path: "/a//", other: "/a", canonical: "/a/" },
-  { path: "/a///", other: "/a//", canonical: "/a//" }
-])("matches only the requested Feed item for $path (stored as $canonical)", async ({ path, other, canonical }) => {
+  ...paths.map(item => ({ ...item, inFeed: item.canonical })),
+  { path: "/a//", other: "/a", canonical: "/a/", inFeed: "/a//" },
+  { path: "/a///", other: "/a//", canonical: "/a//", inFeed: "/a///" }
+])("matches only the requested Feed item for $path (stored as $canonical)", async ({ path, other, canonical, inFeed }) => {
   const requested = entry(path, canonical);
   const denied = new HttpStatusError(403);
   const item = (path: string, marker: string) => ({
     url: origin + path, title: requested.title, content_html: `<p>${marker} article supplied by the publisher.</p>`
   });
-  const target = item(path, "Requested");
+  const target = item(inFeed, "Requested");
   const sibling = item(other, "Unrelated");
   for (const kind of ["rss", "generic"] as const) {
     const source = { id: requested.sourceId, kind, url: feed, extractionRule: { version: 1, feedUrl: feed } } as Source;
@@ -104,10 +106,10 @@ it.each([
   }
 });
 
-it.each(paths)("treats only a continuation of $path itself as an excerpt", ({ path, other }) => {
-  for (const target of [path, other]) {
+it.each(paths)("treats only a continuation of $path itself as an excerpt", ({ path, canonical, other }) => {
+  for (const target of [path, canonical, other]) {
     const doc = articleDocumentFromHtml(`<p>Prose.</p><a href="${origin + target}">Read more</a>`);
-    expect(feedDocumentMode(doc, origin + path)).toBe(target === path ? "feed_excerpt" : "feed_body");
+    expect(feedDocumentMode(doc, origin + path)).toBe(target !== other ? "feed_excerpt" : "feed_body");
   }
 });
 

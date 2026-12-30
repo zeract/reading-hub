@@ -372,8 +372,13 @@ window.webContents.on("preload-error", (_event, preloadPath, error) => {
   preloadErrors.push(`${preloadPath}: ${error.message}`);
 });
 
-const unsubscribe = database.onLibraryChanged((revision) => {
+let heldRevisions;
+function notifyLibraryChange(revision) {
   if (!window.isDestroyed()) window.webContents.send("library:changed", revision);
+}
+const unsubscribe = database.onLibraryChanged((revision) => {
+  if (heldRevisions) heldRevisions.push(revision);
+  else notifyLibraryChange(revision);
 });
 async function evaluate(code) { try { return await window.webContents.executeJavaScript(code); } catch (error) { throw new Error(`Renderer fixture expression failed: ${code}`, { cause: error }); } }
 async function setViewport(width, height, scale) {
@@ -1546,11 +1551,17 @@ async function runChecks() {
   await waitFor(window, "Boolean(document.querySelector('.reader-article')) && document.querySelector('.entry-card.selected h2')?.textContent === 'Historical fixture'");
   delayedNavigationCommand = undefined;
   libraryPageFailure = true;
+  // Deliver the committed revision after the explicit reload has failed.
+  // Re-publishing an already delivered revision is a no-op, and racing the
+  // notification timer can otherwise consume both reads during the outage.
+  heldRevisions = [];
   completeNavigationCommand();
   await waitFor(window, "document.querySelector('.notice')?.textContent.includes('Synthetic library failure') && !document.querySelector('[aria-label=\"重新载入收件箱\"]').disabled");
   assert(!database.listEntries().some((entry) => entry.id === "success"), "Deletion must remain committed when its list reload fails.");
   libraryPageFailure = false;
-  database.publishChanges();
+  assert(heldRevisions.includes(database.getLibraryRevision()), "The committed dismissal must publish its revision.");
+  heldRevisions.forEach(notifyLibraryChange);
+  heldRevisions = undefined;
   await waitFor(window, "document.querySelectorAll('.entry-card').length === 2 && !document.querySelector('[aria-label=\"重新载入收件箱\"]').disabled");
   assert(await evaluate("[...document.querySelectorAll('.notice button')].some((button) => button.textContent === '撤销删除')"), "Successful deletion must retain its undo after the failed read model recovers.");
   assert(await evaluate("Boolean(document.querySelector('.reader-article')) && document.querySelector('.entry-card.selected h2')?.textContent === 'Historical fixture'"), "Finishing deletion of the previous article must not close the current reader.");

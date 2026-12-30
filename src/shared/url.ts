@@ -95,18 +95,24 @@ export function articleRoute(url: URL): string {
   return /^#!?\//.test(url.hash) ? url.hash : "";
 }
 
-function canonicalArticleUrl(rawUrl: string): URL {
+function canonicalArticleUrl(rawUrl: string, query: "raw" | "legacy" = "raw"): URL {
   const url = new URL(rawUrl);
   url.hash = articleRoute(url);
   if (url.search) {
-    const pairs = [...url.searchParams];
-    const retained = pairs.filter(([name]) => {
-      const key = name.toLowerCase();
+    // URLSearchParams decodes one name per nonempty field, in order. Match
+    // those names but keep the original bytes and empty fields for identity.
+    const names = url.searchParams.keys();
+    const fields = url.search.slice(1).split("&");
+    const retained = fields.filter(field => {
+      if (!field) return true;
+      const key = names.next().value!.toLowerCase();
       return !key.startsWith("utm_") && !TRACKING_PARAMS.includes(key);
     });
-    // A live searchParams.delete serializes the whole query on every call.
-    // Keep the original spelling when nothing changed, including bare keys.
-    if (retained.length !== pairs.length) url.search = new URLSearchParams(retained).toString();
+    if (retained.length !== fields.length) {
+      // Supply the delimiter explicitly, even for a bare ? or a key starting with ?.
+      url.search = retained.length ? "?" + retained.join("&") : "";
+      if (query === "legacy") url.search = url.searchParams.toString();
+    }
   }
   // Only a single optional separator is an alias. Repeated separators are
   // empty path segments. Removing even one would change identity on replay.
@@ -120,6 +126,18 @@ export function canonicalizeUrl(rawUrl: string): string {
   return canonicalArticleUrl(rawUrl).href;
 }
 
+/** A possible old key only. Collisions require checking the stored original URL. */
+export function legacyTrackedQueryKey(canonical: string): string {
+  const url = new URL(canonical);
+  url.search = url.searchParams.toString();
+  return url.href;
+}
+
+/** Reproduce old form encoding only when a tracker was actually removed. */
+export function legacyTrackedContentUrl(rawUrl: string): string {
+  return contentKey(canonicalArticleUrl(rawUrl, "legacy"));
+}
+
 /**
  * Canonicalises a URL used to identify a collected content item. Most URLs
  * use the normal tracking-parameter policy. A Scour RSS item's
@@ -127,7 +145,10 @@ export function canonicalizeUrl(rawUrl: string): string {
  * parameters appended to that wrapper are per-delivery redirect state.
  */
 export function canonicalizeContentUrl(rawUrl: string): string {
-  const url = canonicalArticleUrl(rawUrl);
+  return contentKey(canonicalArticleUrl(rawUrl));
+}
+
+function contentKey(url: URL): string {
   if (isScourRssRedirectUrl(url)) url.search = "";
   return url.toString();
 }

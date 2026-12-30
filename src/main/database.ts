@@ -36,6 +36,7 @@ import type {
   SyncResult
 } from "../shared/types";
 import { articleRoute, assertPublicUrl } from "../shared/url";
+import { sameFeedPathAndQuery } from "./feed-navigation";
 import { isAuthorizedContentIdentity, isIdentityForCanonicalUrl, isRegisteredContentIdentity, isUrlDerivedContentIdentity } from "./content-identity";
 import { defaultSubscriptionScope, facetIdentity, normaliseFacetReference, normaliseFacets, normaliseSubscriptionScope, sameFacetSelections } from "../shared/subscription-scope";
 import {
@@ -1175,7 +1176,7 @@ export class ReadingDatabase {
         const url = new URL(entry.original_url);
         if (articleRoute(url) !== articleRoute(sourceUrl)) return false;
         const emptyMetadata = !entry.summary?.trim() && !entry.image_url?.trim();
-        if (url.origin === sourceUrl.origin && url.pathname === sourceUrl.pathname && url.search === sourceUrl.search) {
+        if (url.origin === sourceUrl.origin && sameFeedPathAndQuery(url, sourceUrl)) {
           return removeDeclaredFeedHomepage || emptyMetadata;
         }
         if (!emptyMetadata) return false;
@@ -1215,6 +1216,11 @@ export class ReadingDatabase {
     type ExistingEntry = Pick<EntryRow, "id" | "source_id" | "canonical_url" | "original_url" | "canonical_identity" | "image_url">;
     const fields = "id, source_id, canonical_url, original_url, canonical_identity, image_url";
     const exists = this.db.prepare<[string], ExistingEntry>(`SELECT ${fields} FROM entries WHERE canonical_url = ?`);
+    // The second indexed seek runs only on a miss. Keep a single statement
+    // per ordinary input, including a batch of newly collected articles.
+    const first = this.db.prepare<[string, string], ExistingEntry>(
+      `SELECT ${fields} FROM entries WHERE canonical_url = ?
+       UNION ALL SELECT ${fields} FROM entries WHERE canonical_url = ? LIMIT 1`);
     const matchingStableIdentity = this.db.prepare<[string], ExistingEntry>(`SELECT ${fields} FROM entries WHERE canonical_identity = ? LIMIT 2`);
     const isDismissed = this.db.prepare("SELECT 1 FROM dismissed_contents WHERE canonical_identity = ?");
     const upsertOrigin = this.db.prepare(`INSERT INTO entry_origins (entry_id, source_id, provider_id, provider_label, external_id, original_url, observed_at)
@@ -1234,7 +1240,7 @@ export class ReadingDatabase {
         const authorized = isAuthorizedContentIdentity(proposedIdentity, options?.identityNamespaces);
         // A connector with a declaration may emit an unrecognised key, but
         // that key has no authority over other cards or their tombstones.
-        const { key, row: byUrl } = resolveArticleUrl(entry.canonicalUrl, url => exists.get(url));
+        const { key, row: byUrl } = resolveArticleUrl(entry.canonicalUrl, url => exists.get(url), (url, alternate) => first.get(url, alternate));
         const identity = options?.identityNamespaces !== undefined && !authorized && !isUrlDerivedContentIdentity(proposedIdentity)
           ? key
           : translateUrlIdentity(proposedIdentity, entry.canonicalUrl, key);

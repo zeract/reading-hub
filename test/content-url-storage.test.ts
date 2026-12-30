@@ -109,8 +109,12 @@ it.each([0, 1, 2])("keeps adjacent v1 keys independent through replay, rollback 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// A v1 key can coincide with the canonical URL of a different, as yet unseen path.
+// A shortened path or a re-encoded query can occupy a different article’s new key.
 it.each([
+  ["/post?utm_source=x&", "/post", "/post"],
+  ["/post?&&gclid=123", "/post", "/post"],
+  ["/post?ref=a%20b&fbclid=1", "/post?ref=a+b", "/post?ref=a+b"],
+  ["/a///?%75tm_x&flag#/r?x", "/a//?flag=#/r?x", "/a//?flag=#/r?x"],
   ["//", "/", "/"],
   ["/", "/", "//"],
   ["/a///", "/a//", "/a//"],
@@ -231,5 +235,78 @@ it("keeps the dismissal on its original wrapper during legacy delivery-key repai
     const checked = new Sqlite(file, { readonly: true });
     try { expect(checked.prepare("SELECT count(*) FROM dismissed_contents").pluck().get()).toBe(1); }
     finally { checked.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// The same form key can already exist twice, in both historical namespaces.
+// Neither owner may supply the new literal-plus article's title, date or body.
+it.each([false, true])("keeps three generations of overlapping URL keys independent (prefixed identity %s)", prefixed => {
+  const dir = mkdtempSync(join(tmpdir(), "reading-hub-url-overlap-"));
+  const file = join(dir, "library.sqlite");
+  const literal = host + "/a//?q=A+B#/r";
+  const space = host + "/a//?q=A%20B#/r";
+  const longer = host + "/a///?q=A+B#/r";
+  const rows = [
+    { ...legacy[0], key: literal, url: longer },
+    { ...legacy[1], key: "url-v2:" + literal, url: host + "/a//?q=A%20B&utm_x=y#/r" }
+  ];
+  try {
+    const { other } = seedLegacy(file, undefined, rows);
+    if (prefixed) {
+      const raw = new Sqlite(file);
+      try { raw.exec("UPDATE entries SET canonical_identity='url:'||canonical_url"); }
+      finally { raw.close(); }
+    }
+    const fresh = contentNormalizer.normalize({ url: literal, title: "Plus" }, other);
+    openLibrary(file, db => {
+      expect(db.articles.hasOriginalForUrl(literal)).toBe(false);
+      expect(db.getPublishedAtByCanonicalUrl(literal)).toBeUndefined();
+      expect(db.saveEntries([fresh])).toBe(1);
+      db.dismissEntry(rows[1].id);
+    });
+    for (const reverse of [true, false]) openLibrary(file, db => {
+      const expected = [longer, space, literal];
+      const ordered = reverse ? [...expected].reverse() : expected;
+      const seen: string[] = [];
+      expect(db.saveEntriesWithReport(ordered.map(url => contentNormalizer.normalize({ url, title: url }, other)), {
+        identityNamespaces: [], onSaved: (_, id) => { seen.push(id); }
+      })).toEqual({ inserted: 0, identityConflicts: 0 });
+      expect(seen.sort()).toEqual([rows[0].id, fresh.id].sort());
+      expect(db.getEntry(fresh.id)).toMatchObject({ canonicalUrl: literal, canonicalIdentity: literal, title: literal });
+      for (const [i, row] of rows.entries()) {
+        const restored = db.listEntries({ dismissed: i === 1 }).find(item => item.id === row.id);
+        expect(restored).toMatchObject({ canonicalUrl: expected[i], canonicalIdentity: (prefixed ? "url:" : "") + expected[i],
+          title: row.id, read: row.read, favorite: row.favorite });
+        expect(db.getPublishedAtByCanonicalUrl(expected[i])).toBe(row.publishedAt);
+        expect(db.articles.read(row.id, "", true)?.contentHtml).toContain("Body " + row.id);
+      }
+      expect(db.articles.hasOriginalForUrl(literal)).toBe(false);
+    });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Both the tracked and untracked spellings could already have their own ID.
+// Replaying now-equivalent inputs must not collapse their independent state.
+it.each([0, 1])("preserves coexisting historical rows even when owner %i is dismissed", hidden => {
+  const dir = mkdtempSync(join(tmpdir(), "reading-hub-url-duplicates-"));
+  const file = join(dir, "library.sqlite");
+  const target = host + "/post?item=A%20B";
+  const rows = [
+    { ...legacy[0], key: target, url: target },
+    { ...legacy[1], key: host + "/post?item=A+B", url: target + "&utm_source=old" }
+  ];
+  try {
+    const { owner } = seedLegacy(file, hidden, rows);
+    for (const order of [rows, [...rows].reverse()]) openLibrary(file, db => {
+      const updates = order.map(row => contentNormalizer.normalize({ url: row.url, title: "Replay" }, owner));
+      expect(db.saveEntriesWithReport(updates)).toEqual({ inserted: 0, identityConflicts: 0 });
+      for (const [i, row] of rows.entries()) {
+        expect(db.listEntries({ dismissed: hidden === i })).toMatchObject([{
+          id: row.id, canonicalUrl: target, url: row.url, read: row.read, favorite: row.favorite,
+          title: i === 0 && hidden !== 0 ? "Replay" : row.id
+        }]);
+        expect(db.articles.read(row.id, "", true)?.contentHtml).toContain("Body " + row.id);
+      }
+    });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

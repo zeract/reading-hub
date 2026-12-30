@@ -497,6 +497,8 @@ it('restores expired language authority from the local original while offline an
 // Historical language keys removed the fragment and one trailing slash.
 // A new key may now name a different snapshot within the same entry.
 it.each([
+  ["/page//?id=A%20B&utm_source=feed#/1", "/page/?id=A+B", "/page//?id=A+B#/1"],
+  ["/page?flag&utm_medium=feed", "/page?flag=", "/page?flag="],
   ["/a//", "/a/", "/a///"],
   ["/a///", "/a//", "/a//"],
   ["/app/#/1", "/app", "/app/#/2"],
@@ -537,7 +539,7 @@ it.each([
       await expect(read(url, inlineLanguage ? undefined : "zh")).rejects.toThrow("语言版本已过期或不可用");
       const result = await read(url, inlineLanguage);
       expect(result).toMatchObject({ url, activeLanguage: "zh" });
-      expect(articleDocumentHtml(result.document!)).toBe(`<p>zh ${url}</p>`);
+      expect(articleDocumentHtml(result.document!)).toBe(`<p>zh ${url.replaceAll("&", "&amp;")}</p>`);
     }
     expect(fresh.http.getText).not.toHaveBeenCalled();
     expect(fresh.renderer.render).not.toHaveBeenCalled();
@@ -575,6 +577,54 @@ it.each([
     expect(f.http.getText).toHaveBeenCalledTimes(2);
     expect(f.db.articles.read(entry.id, JSON.stringify([host + oldPath, ""]))?.url).toBe(host + sibling);
   } finally { await f.close(); }
+});
+
+it.each([
+  ["?id=A%20B", "?id=A+B"], ["?flag", "?flag="], ["?a&&b", "?a=&b="], ["?", ""]
+])("keeps the old V2 language owner of %s separate from the colliding key %s", async (raw, old) => {
+  const file = location(), initial = fixture(file);
+  const page = "https://example.com/page";
+  const tracked = page + raw + "&utm_source=prior";
+  const sibling = page + old;
+  const oldKey = JSON.stringify([sibling, "", 2]);
+  const ids: string[] = [];
+  try {
+    for (const requested of [page + raw, sibling]) {
+      const entry = contentNormalizer.normalize({ title: "English", url: page + "/original/" + ids.length }, initial.source);
+      initial.db.saveEntries([entry]);
+      ids.push(entry.id);
+      const meta = { entryId: entry.id, title: entry.title, renderProfile: "standard" as const };
+      initial.db.articles.save(entry.id, withArticleDocument({
+        ...meta, url: entry.url, contentHtml: "<p>English</p>", activeLanguage: "en",
+        languageVariants: [{ url: requested, language: "zh", label: "中文" }]
+      }));
+      initial.db.articles.save(entry.id, withArticleDocument({
+        ...meta, url: tracked, contentHtml: "<p>历史正文</p>", activeLanguage: "zh"
+      }), oldKey);
+    }
+  } finally { await initial.close(); }
+  for (const first of [true, false]) {
+    const f = fixture(file);
+    try {
+      f.state.online = false;
+      const read = (i: number, url: string) => {
+        const entry = f.db.getEntry(ids[i])!;
+        return f.library.readLanguageVariant(entry, f.db.getSource(entry.sourceId), url);
+      };
+      expect((await read(0, page + raw)).url).toBe(tracked);
+      await expect(read(0, sibling)).rejects.toThrow("语言版本");
+      expect(f.http.getText).not.toHaveBeenCalled();
+      if (first) {
+        await expect(read(1, sibling)).rejects.toBeInstanceOf(NetworkRequestError);
+        f.http.getText.mockResolvedValueOnce({ url: sibling, status: 200, etag: "new",
+          text: `<html lang="zh"><article><p>${"另一篇正文。".repeat(60)}</p></article></html>`, contentType: "text/html" });
+      }
+      const result = await read(1, sibling);
+      expect(articleDocumentHtml(result.document!)).toContain("另一篇正文");
+      expect(f.http.getText).toHaveBeenCalledTimes(first ? 2 : 0);
+      for (const id of ids) expect(f.db.articles.read(id, oldKey)?.url).toBe(tracked);
+    } finally { await f.close(); }
+  }
 });
 
 async function rejectedExcerpt(f: ReturnType<typeof fixture>, slug = "post", failure = "http_403") {
