@@ -29,7 +29,8 @@ it("loads saved preferences without rewriting them on mount, replay or view chan
   write.mockClear();
   await render(); await render("settings");
   expect(container.querySelector("output")?.textContent).toBe("compact:1.15");
-  expect(controller.preferences).toMatchObject({ fontFamily: "default", mapleWeight: 400 });
+  const legacyCode = { fontFamily: "default", mapleWeight: 400, fontScale: 1.15 };
+  expect(controller.preferences).toMatchObject({ ...legacyCode, codeBlock: legacyCode, inlineCode: legacyCode });
   expect(write).not.toHaveBeenCalled();
 });
 
@@ -46,7 +47,7 @@ it.each(MAPLE_WEIGHTS)("restores Maple Mono %i (%s) after switching fonts and re
   write.mockClear();
   await act(async () => root.render(null));
   await render();
-  expect(controller.preferences).toEqual({ preset: "reading", fontFamily: "maple", mapleWeight: weight, fontScale: 1.25 });
+  expect(controller.preferences).toEqual({ ...DEFAULT_READER_PREFERENCES, preset: "reading", fontFamily: "maple", mapleWeight: weight, fontScale: 1.25 });
   expect(controller.typography.style).toMatchObject({ "--reader-font-weight": weight });
   await act(async () => controller.setMapleWeight(weight));
   expect(write).not.toHaveBeenCalled();
@@ -56,7 +57,7 @@ it.each([0, 450, 900, "700", null])("rejects unsupported weight %j while keeping
   localStorage.setItem(READER_PREFERENCES_KEY, JSON.stringify({ preset: "compact", fontScale: .85, fontFamily: "unknown", mapleWeight }));
   write.mockClear();
   await render();
-  expect(controller.preferences).toEqual({ preset: "compact", fontScale: .85, fontFamily: "default", mapleWeight: 400 });
+  expect(controller.preferences).toMatchObject({ preset: "compact", fontScale: .85, fontFamily: "default", mapleWeight: 400 });
   expect(write).not.toHaveBeenCalled();
 });
 
@@ -83,6 +84,9 @@ it("retains unsaved state and its retry across consumers, then persists the late
     controller.setPreset("compact");
     controller.setFontFamily("maple");
     controller.setMapleWeight(600);
+    controller.setFontFamily("maple", "inlineCode");
+    controller.setMapleWeight(500, "inlineCode");
+    controller.adjustFont(-.1, "codeBlock");
   });
   await act(async () => container.querySelector<HTMLButtonElement>(".reader-preference-status button")!.click());
   expect(controller.saveFailed).toBe(true);
@@ -90,7 +94,11 @@ it("retains unsaved state and its retry across consumers, then persists the late
   await act(async () => controller.retrySave());
   expect(controller.saveFailed).toBe(false);
   expect(container.querySelector(".reader-preference-status")).toBeNull();
-  expect(JSON.parse(localStorage.getItem(READER_PREFERENCES_KEY)!)).toEqual({ fontFamily: "maple", mapleWeight: 600, preset: "compact", fontScale: 1.05 });
+  expect(JSON.parse(localStorage.getItem(READER_PREFERENCES_KEY)!)).toEqual({
+    fontFamily: "maple", mapleWeight: 600, preset: "compact", fontScale: 1.05,
+    codeBlock: { fontFamily: "default", mapleWeight: 400, fontScale: .9 },
+    inlineCode: { fontFamily: "maple", mapleWeight: 500, fontScale: 1 }
+  });
 });
 
 it("clears a save failure when the next preference change saves successfully", async () => {
@@ -124,4 +132,43 @@ it("keeps controls usable when accessing storage itself fails", async () => {
   await act(async () => controller.setPreset("compact"));
   expect(controller.preferences.preset).toBe("compact");
   expect(controller.saveFailed).toBe(true);
+});
+
+
+it.each(["codeBlock", "inlineCode"] as const)("keeps %s independent across all Maple weights, size bounds and restart", async target => {
+  localStorage.setItem(READER_PREFERENCES_KEY, JSON.stringify({ preset: "compact", fontFamily: "maple", mapleWeight: 600, fontScale: 1.15 }));
+  await render();
+  const other = target === "codeBlock" ? "inlineCode" : "codeBlock";
+  const original = controller.preferences;
+  const legacyCode = { fontFamily: "default", mapleWeight: 400, fontScale: 1.15 };
+  expect(original[target]).toEqual(legacyCode);
+  for (const [weight] of MAPLE_WEIGHTS) {
+    await act(async () => {
+      controller.setMapleWeight(weight, target);
+      controller.setFontFamily("default", target);
+      controller.setFontFamily("maple", target);
+      controller.adjustFont(weight % 200 ? -1 : 1, target);
+    });
+    const expected = { fontFamily: "maple", mapleWeight: weight, fontScale: weight % 200 ? .85 : 1.25 };
+    expect(controller.preferences).toEqual({ ...original, [target]: expected });
+    write.mockClear();
+    await act(async () => root.render(null));
+    await render();
+    expect(controller.preferences[target]).toEqual(expected);
+    expect(controller.preferences[other]).toEqual(legacyCode);
+    await act(async () => controller.setMapleWeight(weight, target));
+    expect(write).not.toHaveBeenCalled();
+  }
+});
+
+it("recovers individual invalid code fields without discarding valid siblings or rewriting storage", async () => {
+  const inlineCode = { fontScale: 1.1, fontFamily: "maple", mapleWeight: 300 };
+  localStorage.setItem(READER_PREFERENCES_KEY, JSON.stringify({
+    fontScale: 1.2, inlineCode, codeBlock: { fontScale: 0, fontFamily: "maple", mapleWeight: "900" }
+  }));
+  write.mockClear();
+  await render();
+  expect(controller.preferences).toEqual({ ...DEFAULT_READER_PREFERENCES, fontScale: 1.2, inlineCode,
+    codeBlock: { fontFamily: "maple", mapleWeight: 400, fontScale: 1 } });
+  expect(write).not.toHaveBeenCalled();
 });

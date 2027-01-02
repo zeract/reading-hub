@@ -4,34 +4,54 @@ export const MAPLE_WEIGHTS = [
   [500, "中等"], [600, "半粗"], [700, "粗体"], [800, "特粗"]
 ] as const;
 
-export type ReaderPreferences = {
-  preset: ReaderPreset;
+export type ReaderFont = {
   fontScale: number;
   fontFamily: "default" | "maple";
   mapleWeight: typeof MAPLE_WEIGHTS[number][0];
 };
 
-export const READER_PREFERENCES_KEY = "reading-hub.reader-preferences.v1";
-export const DEFAULT_READER_PREFERENCES: ReaderPreferences = {
-  preset: "reading", fontScale: 1, fontFamily: "default", mapleWeight: 400
+export type FontTarget = "body" | "codeBlock" | "inlineCode";
+export type ReaderPreferences = ReaderFont & {
+  preset: ReaderPreset;
+  codeBlock: ReaderFont;
+  inlineCode: ReaderFont;
 };
 
-export function parseReaderFont(value: unknown): ReaderPreferences["fontFamily"] {
-  return value === "maple" ? "maple" : DEFAULT_READER_PREFERENCES.fontFamily;
+export const READER_PREFERENCES_KEY = "reading-hub.reader-preferences.v1";
+const defaultFont: ReaderFont = { fontScale: 1, fontFamily: "default", mapleWeight: 400 };
+export const DEFAULT_READER_PREFERENCES: ReaderPreferences = {
+  preset: "reading", ...defaultFont, codeBlock: { ...defaultFont }, inlineCode: { ...defaultFont }
+};
+
+export function parseReaderFont(value: unknown): ReaderFont["fontFamily"] {
+  return value === "maple" ? "maple" : defaultFont.fontFamily;
 }
 
-export function parseMapleWeight(value: unknown): ReaderPreferences["mapleWeight"] {
-  return MAPLE_WEIGHTS.find(([weight]) => weight === value)?.[0] ?? DEFAULT_READER_PREFERENCES.mapleWeight;
+export function parseMapleWeight(value: unknown): ReaderFont["mapleWeight"] {
+  return MAPLE_WEIGHTS.find(([weight]) => weight === value)?.[0] ?? defaultFont.mapleWeight;
+}
+
+function readFont(value: Partial<ReaderFont> | undefined, legacyScale = 1): ReaderFont {
+  // Before separate controls, both kinds of code used the saved prose scale.
+  if (value === undefined) return { ...defaultFont, fontScale: legacyScale };
+  const scale = value?.fontScale;
+  return {
+    fontFamily: parseReaderFont(value?.fontFamily),
+    mapleWeight: parseMapleWeight(value?.mapleWeight),
+    fontScale: typeof scale === "number" && scale >= .85 && scale <= 1.25 ? scale : defaultFont.fontScale
+  };
 }
 
 export function loadReaderPreferences(): ReaderPreferences {
   try {
     const stored = JSON.parse(window.localStorage.getItem(READER_PREFERENCES_KEY) || "{}") as Partial<ReaderPreferences>;
     const preset: ReaderPreset = stored.preset === "compact" ? "compact" : "reading";
-    const fontScale = typeof stored.fontScale === "number" && stored.fontScale >= 0.85 && stored.fontScale <= 1.25
-      ? stored.fontScale
-      : DEFAULT_READER_PREFERENCES.fontScale;
-    return { preset, fontScale, fontFamily: parseReaderFont(stored.fontFamily), mapleWeight: parseMapleWeight(stored.mapleWeight) };
+    const body = readFont(stored);
+    return {
+      preset, ...body,
+      codeBlock: readFont(stored.codeBlock, body.fontScale),
+      inlineCode: readFont(stored.inlineCode, body.fontScale)
+    };
   } catch {
     return DEFAULT_READER_PREFERENCES;
   }

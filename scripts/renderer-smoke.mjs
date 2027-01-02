@@ -115,6 +115,7 @@ const flowchart = `flowchart TB
   Block --> Warp["Warp（32 线程，SIMT 单位）"]
   Warp --> Thread["Thread（最小逻辑单位，一条 ALU lane）"]`;
 const diagramHtml = prepareSanitizedContent(`
+  <p>Inline <code>value</code></p>
   <pre><code>${flowchart.replaceAll(">", "&gt;")}</code></pre>
   <pre><code class="language-text">flowchart TB\nA --&gt; B</code></pre>
   <pre><code>flowchart TB\nA --&gt;</code></pre>
@@ -137,7 +138,7 @@ const channels = [
   ["rewrite:remove", (_event,id) => database.rewrites.remove(id)],
   ["rewrite:generate", (_event,id) => {
     const job=database.rewrites.enqueue(id,database.rewrites.settings());database.rewrites.progress(job,1,1);
-    database.rewrites.finish(job,{markdown:"3. 外层\n   - 内层\n4. 第二项\n\n| 方法 | 条件 |\n| --- | --- |\n| 分布 | $P(a | s)$ |\n\n> 第一段引用\n>\n> 第二段引用\n\n"+aiAnswer+"\n\n$$\n\\begin{align}x&=1\\tag{7}\\\\y&=2\\tag{8}\\end{align}\n$$"+"\n\n中文正文，链接与图片。动作 $\\pi_\\theta(a_t \\mid s_t)$；下一状态 $P(s_{t+1} \\mid a_t, s_t)$。参考[原文证据](https://example.com/post)，而不是 [嵌套链接](https://example.com/a_(b))。\n\n![图示](<https://example.com/image_(1).png>)" + "\n\n```mermaid\n" + flowchart + "\n```",provider:"deepseek",model:"fixture-rewrite",createdAt:Date.now(),sourceUrl:"https://example.com/success",sourceTitle:"Fixture rewrite",sourceHash:"fixture",promptVersion:4,sections:[aiAnswer],quality:{version:1,reviewedSections:0,reviewedBlocks:0,repairedSections:0,requests:1,terms:[]}});
+    database.rewrites.finish(job,{markdown:"3. 外层\n   - 内层\n4. 第二项\n\n| 方法 | 条件 |\n| --- | --- |\n| 分布 | $P(a | s)$ |\n\n> 第一段引用\n>\n> 第二段引用\n\n"+aiAnswer+"\n\n$$\n\\begin{align}x&=1\\tag{7}\\\\y&=2\\tag{8}\\end{align}\n$$"+"\n\n中文正文，链接与图片。动作 $\\pi_\\theta(a_t \\mid s_t)$；下一状态 $P(s_{t+1} \\mid a_t, s_t)$。参考[原文证据](https://example.com/post)，而不是 [嵌套链接](https://example.com/a_(b))。\n\n![图示](<https://example.com/image_(1).png>)" + "\n\n行内 `value` 示例。\n\n```text\nprint(42)\n```\n\n```mermaid\n" + flowchart + "\n```",provider:"deepseek",model:"fixture-rewrite",createdAt:Date.now(),sourceUrl:"https://example.com/success",sourceTitle:"Fixture rewrite",sourceHash:"fixture",promptVersion:4,sections:[aiAnswer],quality:{version:1,reviewedSections:0,reviewedBlocks:0,repairedSections:0,requests:1,terms:[]}});
     return job;
   }],
   ["source:import-opml", () => new Promise((resolve) => {
@@ -604,10 +605,58 @@ async function verifyMapleMono(selectRewrite, originalFont) {
     assert(result, `Maple Mono must apply only to reader prose and titles in ${version}.`);
   }
   await selectRewrite("original");
+  const codeMetrics = () => evaluate(`(() => {
+    const read = selector => {
+      const style = getComputedStyle(document.querySelector('.article-body ' + selector));
+      return { maple: style.fontFamily.includes('Maple Mono'), weight: Number(style.fontWeight), size: parseFloat(style.fontSize) };
+    };
+    return { block: read('pre'), nested: read('pre code'), inline: read('p code') };
+  })()`);
+  const checkCode = async (blockWeight, inlineWeight, blockScale, inlineScale) => {
+    const { block, nested, inline } = await codeMetrics();
+    const matches = (style, weight, size) => style.maple === Boolean(weight) && style.weight === (weight || 400)
+      && Math.abs(style.size - size) < .01;
+    assert(matches(block, blockWeight, 16 * .84 * blockScale) && matches(nested, blockWeight, block.size)
+      && matches(inline, inlineWeight, 17 * .86 * inlineScale),
+      `Reader code must scale independently and only once: ${JSON.stringify({ block, nested, inline })}`);
+  };
+  await checkCode(null, null, 1, 1);
   await open();
+  await change("代码块字体", "maple");
+  await change("代码块字重", "700");
+  await evaluate("document.querySelector('[aria-label=放大代码块字号]').click()");
+  await close();
+  await checkCode(700, null, 1.05, 1);
+  await open();
+  await change("行内代码字体", "maple");
+  await change("行内代码字重", "300");
+  await evaluate("document.querySelector('[aria-label=缩小行内代码字号]').click()");
+  await setViewport(1024, 768, 1);
+  assert(await evaluate(`[...document.querySelectorAll('.settings-font-row')].every(row => row.scrollWidth <= row.clientWidth + 1)`),
+    "Font controls must fit the narrow settings card.");
+  await writeFile(path.join(tmpdir(), "reading-hub-code-fonts.png"), (await window.capturePage()).toPNG());
+  await setViewport(1300, 800, 1);
+  await close();
+  await checkCode(700, 300, 1.05, .95);
+  await selectRewrite("rewrite");
+  await waitFor(window, "Boolean(document.querySelector('.reader-rewritten .katex'))");
+  await checkCode(700, 300, 1.05, .95);
+  assert(await evaluate(`getComputedStyle(document.querySelector('.article-body')).fontWeight === "600"
+    && !getComputedStyle(document.querySelector('.article-body .katex')).fontFamily.includes('Maple')`),
+    "Code choices must leave body and math alone.");
+  await selectRewrite("original");
+  await open();
+  await change("代码块字体", "default");
   await change("正文字体", "default");
   await evaluate("document.querySelector('[aria-label=缩小字号]').click()");
   await close();
+  await checkCode(null, 300, 1.05, .95);
+  await open();
+  await change("行内代码字体", "default");
+  await evaluate("document.querySelector('[aria-label=放大行内代码字号]').click()");
+  await evaluate("document.querySelector('[aria-label=缩小代码块字号]').click()");
+  await close();
+  await checkCode(null, null, 1, 1);
   assert(await evaluate("getComputedStyle(document.querySelector('.article-body')).fontFamily") === originalFont, "Default prose must be restored.");
 }
 

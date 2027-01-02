@@ -1,5 +1,13 @@
 import { createContext, useCallback, useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { adjustReaderFontScale, loadReaderPreferences, saveReaderPreferences, type ReaderPreferences, type ReaderPreset } from "./reader-preferences";
+import { adjustReaderFontScale, loadReaderPreferences, saveReaderPreferences, type FontTarget, type ReaderFont, type ReaderPreferences, type ReaderPreset } from "./reader-preferences";
+
+function fontWeight(font: ReaderFont) {
+  return font.fontFamily === "maple" ? font.mapleWeight : 400;
+}
+
+function codeFamily(font: ReaderFont) {
+  return font.fontFamily === "maple" ? "var(--font-maple-face), var(--font-mono)" : "var(--font-mono)";
+}
 
 function usePreferencesController() {
   const [preferences, setPreferences] = useState(loadReaderPreferences);
@@ -19,15 +27,31 @@ function usePreferencesController() {
     retrySave();
   }, [retrySave]);
   const setPreset = useCallback((preset: ReaderPreset) => update("preset", preset), [update]);
-  const setFontFamily = (family: ReaderPreferences["fontFamily"]) => update("fontFamily", family);
-  const setMapleWeight = (weight: ReaderPreferences["mapleWeight"]) => update("mapleWeight", weight);
-  const adjustFont = useCallback((amount: number) => update("fontScale", adjustReaderFontScale(current.current.fontScale, amount)), [update]);
+  function updateFont<K extends keyof ReaderFont>(target: FontTarget, key: K, value: ReaderPreferences[K]) {
+    if (target === "body") return update(key, value);
+    const font = current.current[target];
+    if (font[key] !== value) update(target, { ...font, [key]: value });
+  }
+  const setFontFamily = (family: ReaderFont["fontFamily"], target: FontTarget = "body") => updateFont(target, "fontFamily", family);
+  const setMapleWeight = (weight: ReaderFont["mapleWeight"], target: FontTarget = "body") => updateFont(target, "mapleWeight", weight);
+  const adjustFont = (amount: number, target: FontTarget = "body") => {
+    const font = target === "body" ? current.current : current.current[target];
+    updateFont(target, "fontScale", adjustReaderFontScale(font.fontScale, amount));
+  };
+  const { codeBlock, inlineCode, fontScale } = preferences;
   const typography = {
     "data-reader-font": preferences.fontFamily,
     "data-reader-preset": preferences.preset,
     style: {
-      "--reader-font-scale": String(preferences.fontScale),
-      "--reader-font-weight": preferences.fontFamily === "maple" ? preferences.mapleWeight : 400
+      "--reader-font-scale": String(fontScale),
+      "--reader-font-weight": fontWeight(preferences),
+      "--font-reader-block": codeFamily(codeBlock),
+      "--font-reader-inline": codeFamily(inlineCode),
+      "--reader-block-weight": fontWeight(codeBlock),
+      "--reader-inline-weight": fontWeight(inlineCode),
+      // Existing relative units already include the prose scale. Replace only that factor.
+      "--reader-block-ratio": codeBlock.fontScale / fontScale,
+      "--reader-inline-ratio": inlineCode.fontScale / fontScale
     } as CSSProperties
   };
   return { preferences, typography, setPreset, setFontFamily, setMapleWeight, adjustFont, saveFailed, retrySave };
