@@ -161,6 +161,23 @@ it.each(["codeBlock", "inlineCode"] as const)("keeps %s independent across all M
   }
 });
 
+it("exposes independent code percentages to answer surfaces at every prose scale", async () => {
+  await render();
+  await act(async () => {
+    controller.adjustFont(.25, "codeBlock");
+    controller.adjustFont(-.15, "inlineCode");
+    controller.adjustFont(-.15);
+  });
+  for (let percent = 85; percent <= 125; percent += 5) {
+    expect(controller.typography.style).toMatchObject({
+      "--reader-font-scale": String(percent / 100),
+      "--reader-block-scale": 1.25,
+      "--reader-inline-scale": .85
+    });
+    await act(async () => controller.adjustFont(.05));
+  }
+});
+
 it("recovers individual invalid code fields without discarding valid siblings or rewriting storage", async () => {
   const inlineCode = { fontScale: 1.1, fontFamily: "maple", mapleWeight: 300 };
   localStorage.setItem(READER_PREFERENCES_KEY, JSON.stringify({

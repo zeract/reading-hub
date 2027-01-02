@@ -49,9 +49,8 @@ function usePreferencesController() {
       "--font-reader-inline": codeFamily(inlineCode),
       "--reader-block-weight": fontWeight(codeBlock),
       "--reader-inline-weight": fontWeight(inlineCode),
-      // Existing relative units already include the prose scale. Replace only that factor.
-      "--reader-block-ratio": codeBlock.fontScale / fontScale,
-      "--reader-inline-ratio": inlineCode.fontScale / fontScale
+      "--reader-block-scale": codeBlock.fontScale,
+      "--reader-inline-scale": inlineCode.fontScale
     } as CSSProperties
   };
   return { preferences, typography, setPreset, setFontFamily, setMapleWeight, adjustFont, saveFailed, retrySave };

@@ -109,7 +109,9 @@ const fixtureProviders = [
   { id: "openai", label: "Fixture AI", model: "fixture", configured: true, requiresApiKey: true },
   { id: "deepseek", label: "Fixture secondary AI", model: "fixture-secondary", configured: true, requiresApiKey: true }
 ];
+const customAnswerFonts = process.argv.includes("--ai-markdown");
 const aiAnswer = "## Fixture answer\n\nInline $x^2$.\n\n$$\ny=x+1\n$$";
+const answerWithCode = aiAnswer + "\n\n调用 `step()`。\n\n```ts\n" + "step(); ".repeat(24) + "\n```";
 const flowchart = `flowchart TB
   Grid["Grid（一次 kernel launch）"] --> Block["Block（绑定到一个 SM）"]
   Block --> Warp["Warp（32 线程，SIMT 单位）"]
@@ -198,7 +200,7 @@ const channels = [
       event.sender.send("ai:stream", { requestId: payload.requestId, type: "error", message: "Fixture interruption" });
       return;
     }
-    event.sender.send("ai:stream", { requestId: payload.requestId, type: "complete", answer: { provider: "openai", model: "fixture", text: aiAnswer } });
+    event.sender.send("ai:stream", { requestId: payload.requestId, type: "complete", answer: { provider: "openai", model: "fixture", text: answerWithCode } });
   }],
   ["ai:cancel-stream", (_event, requestId) => { cancelledAiRequests.add(requestId); }],
   ["app:ready", () => undefined],
@@ -546,7 +548,7 @@ async function verifySourceMethods() {
   assert(await evaluate("document.activeElement === document.querySelector('[aria-label=\"添加来源\"]')"), "Closing a modal must restore its opener's focus.");
 }
 
-async function verifyMapleMono(selectRewrite, originalFont) {
+function fontSettings() {
   const open = async () => {
     await evaluate("document.querySelector('[aria-label=打开设置]').click()");
     await waitFor(window, "Boolean(document.querySelector('[aria-label=正文字体]'))");
@@ -560,6 +562,34 @@ async function verifyMapleMono(selectRewrite, originalFont) {
     await evaluate("document.querySelector('[aria-label=返回阅读器]').click()");
     await waitFor(window, "Boolean(document.querySelector('.reader-article:not(.reader-rewritten) .article-body p'))");
   };
+  return { open, change, close };
+}
+
+async function verifyAnswerCode(container) {
+  const metrics = await evaluate(`(async () => {
+    await document.fonts.ready;
+    const answer = document.querySelector('${container}');
+    const read = selector => {
+      const style = getComputedStyle(answer.querySelector(selector));
+      return { family: style.fontFamily, weight: Number(style.fontWeight), size: parseFloat(style.fontSize) };
+    };
+    const block = answer.querySelector('.ai-code-block');
+    return { block: read('.ai-code-block'), nested: read('.ai-code-block > code'), inline: read('.ai-inline-code'),
+      prose: read('.ai-message-content'), math: read('.katex'),
+      scrolls: block.scrollWidth > block.clientWidth && getComputedStyle(block).overflowX === 'auto'
+        && answer.scrollWidth <= answer.clientWidth + 1 };
+  })()`);
+  const matches = (style, weight, size) => style.family.startsWith('"Maple Mono NF CN"') === customAnswerFonts
+    && style.weight === weight && Math.abs(style.size - size) < .01;
+  assert(matches(metrics.block, customAnswerFonts ? 700 : 400, 12.5 * (customAnswerFonts ? 1.25 : 1))
+    && matches(metrics.inline, customAnswerFonts ? 300 : 400, 14.5 * .86 * (customAnswerFonts ? .9 : 1))
+    && JSON.stringify(metrics.block) === JSON.stringify(metrics.nested) && metrics.scrolls
+    && metrics.prose.size === 14.5 && !metrics.prose.family.includes("Maple") && !metrics.math.family.includes("Maple"),
+    `Unexpected answer code styles in ${container}: ${JSON.stringify(metrics)}`);
+}
+
+async function verifyMapleMono(selectRewrite, originalFont) {
+  const { open, change, close } = fontSettings();
   await setViewport(1300, 800, 1);
   await open();
   assert(await evaluate("!document.querySelector('[aria-label=正文字重]')"), "The default stack has no Maple weight control.");
@@ -891,6 +921,18 @@ async function runChecks() {
   await waitFor(window, "Boolean(document.querySelector('.reader-image-lightbox'))");
   await evaluate("document.querySelector('.reader-image-lightbox').click()");
   await waitFor(window, "!document.querySelector('.reader-image-lightbox')");
+  if (customAnswerFonts) {
+    const { open, change, close } = fontSettings();
+    await open();
+    await change("代码块字体", "maple");
+    await change("代码块字重", "700");
+    await change("行内代码字体", "maple");
+    await change("行内代码字重", "300");
+    await evaluate("document.querySelector('[aria-label=放大字号]').click()");
+    for (let i = 0; i < 5; i++) await evaluate("document.querySelector('[aria-label=放大代码块字号]').click()");
+    for (let i = 0; i < 2; i++) await evaluate("document.querySelector('[aria-label=缩小行内代码字号]').click()");
+    await close();
+  }
   providerListFailure = true;
   await evaluate("document.querySelector('[aria-label=\"打开 AI 学习\"]').click()");
   await waitFor(window, "Boolean(document.querySelector('.reader-ai-panel .ai-provider-feedback button'))");
@@ -911,7 +953,7 @@ async function runChecks() {
   await evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   assert(providerLists === listsBeforePanelSelection, "Changing a reader provider must not repeat discovery.");
   assert(markdownModuleRequests === 0, "The library, reader and empty assistant must not load AI Markdown code.");
-  await evaluate("{ const question = document.querySelector('#ai-question'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(question, 'Explain fixture'); question.dispatchEvent(new Event('input', { bubbles: true })); }");
+  await evaluate("{ const question = document.querySelector('#ai-question'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(question, 'Explain fixture `step()`'); question.dispatchEvent(new Event('input', { bubbles: true })); }");
   await evaluate("document.querySelector('.ai-question').requestSubmit()");
   await waitFor(window, "document.querySelectorAll('.ai-markdown-load-error').length === 1 && !document.querySelector('#ai-question').disabled");
   assert(markdownModuleRequests === 1 && aiRequests === 1, "Messages must share a failed module load without repeating the question.");
@@ -929,6 +971,10 @@ async function runChecks() {
   await waitFor(window, "document.querySelectorAll('.ai-message.assistant .katex').length === 2 && !document.querySelector('#ai-question').disabled");
   assert(markdownModuleRequests === 3 && aiRequests === 1, "Retry must restore all messages with one module load and no AI replay.");
   assert(await evaluate("!document.querySelector('.ai-markdown-load-error') && document.querySelector('.ai-message.user').textContent.includes('Explain fixture')"), "Retry must preserve the original question and answer.");
+  await verifyAnswerCode(".ai-message.assistant");
+  assert(await evaluate(`!getComputedStyle(document.querySelector('.ai-message.user .ai-inline-code')).fontFamily.includes("Maple")
+    && !getComputedStyle(document.querySelector('#ai-question')).fontFamily.includes("Maple")`),
+    "Answer typography must not style user questions or the composer.");
   await evaluate("globalThis.fixtureAnswerFormula = document.querySelector('.ai-message.assistant .katex'); void 0");
   for (const draft of ["N", "Ne", "New question"]) {
     await evaluate(`{ const question = document.querySelector('#ai-question'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(question, ${JSON.stringify(draft)}); question.dispatchEvent(new Event('input', { bubbles: true })); }`);
@@ -960,7 +1006,7 @@ async function runChecks() {
   assert(aiRequests === 3 && cancelledAiRequests.has(activeAiRequest), "Closing the assistant must cancel its unfinished request over IPC.");
   window.webContents.send("ai:stream", { requestId: activeAiRequest, type: "delta", text: "Late fixture" });
   aiMode = "complete";
-  if (process.argv.includes("--ai-markdown")) {
+  if (customAnswerFonts) {
     // New page/module state isolates selection recovery from the successful
     // chat import above, while keeping all model and article work synthetic.
     blockMarkdownModule = true;
@@ -982,6 +1028,7 @@ async function runChecks() {
     blockMarkdownModule = false;
     await evaluate("document.querySelector('.selection-assistant-answer .ai-markdown-load-error button').click()");
     await waitFor(window, "document.querySelectorAll('.selection-assistant-answer .katex').length === 2 && !document.querySelector('.selection-assistant-answer .ai-markdown-load-error')");
+    await verifyAnswerCode(".selection-assistant-answer");
     assert(aiRequests === selectionRequestsBefore + 1, "Selection display recovery must not send another AI request.");
     console.log("Reading Hub AI Markdown scope: passed; safe text fallback, single shared recovery, real Markdown/math rendering, unchanged AI request count, close cancellation, selection recovery and four viewport/zoom layouts verified.");
     return;
@@ -1063,6 +1110,7 @@ async function runChecks() {
   providerListFailure = false;
   await evaluate("document.querySelector('.selection-assistant-card .ai-provider-feedback button').click()");
   await waitFor(window, "document.querySelectorAll('.selection-assistant-answer .katex').length === 2");
+  await verifyAnswerCode(".selection-assistant-answer");
   assert(aiRequests === 4, "Selection discovery recovery must start the original requested translation exactly once.");
   await evaluate("document.querySelector('[aria-label=\"关闭所选文字回答\"]').click()");
   pauseRead = true;
