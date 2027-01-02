@@ -545,6 +545,72 @@ async function verifySourceMethods() {
   assert(await evaluate("document.activeElement === document.querySelector('[aria-label=\"添加来源\"]')"), "Closing a modal must restore its opener's focus.");
 }
 
+async function verifyMapleMono(selectRewrite, originalFont) {
+  const open = async () => {
+    await evaluate("document.querySelector('[aria-label=打开设置]').click()");
+    await waitFor(window, "Boolean(document.querySelector('[aria-label=正文字体]'))");
+  };
+  const change = (label, value) => evaluate(`(() => {
+    const select = document.querySelector('[aria-label=${label}]');
+    select.value = '${value}';
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  const close = async () => {
+    await evaluate("document.querySelector('[aria-label=返回阅读器]').click()");
+    await waitFor(window, "Boolean(document.querySelector('.reader-article:not(.reader-rewritten) .article-body p'))");
+  };
+  await setViewport(1300, 800, 1);
+  await open();
+  assert(await evaluate("!document.querySelector('[aria-label=正文字重]')"), "The default stack has no Maple weight control.");
+  await change("正文字体", "maple");
+  await waitFor(window, "document.querySelector('[aria-label=正文字重]')?.value === '400'");
+  await change("正文字重", "600");
+  await evaluate("document.querySelector('[aria-label=放大字号]').click()");
+  const loaded = await evaluate(`(async () => {
+    const sample = getComputedStyle(document.querySelector('.settings-font-sample'));
+    const faces = await document.fonts.load('600 17px "Maple Mono NF CN"', '中文 Aa');
+    await document.fonts.ready;
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    function ink(weight) {
+      ctx.clearRect(0, 0, 120, 80);
+      ctx.font = weight + ' 48px ' + sample.fontFamily;
+      ctx.fillText('阅读', 0, 55);
+      return ctx.getImageData(0, 0, 120, 80).data.reduce((sum, n) => sum + n, 0);
+    }
+    return { faces: faces.map(face => [face.status, face.weight]), font: sample.fontFamily, weight: sample.fontWeight,
+      light: ink(300), bold: ink(700), chinese: ctx.measureText('中').width, latin: ctx.measureText('Wi').width };
+  })()`);
+  await writeFile(path.join(tmpdir(), "reading-hub-maple-settings.png"), (await window.capturePage()).toPNG());
+  // Fractional glyph advances can differ slightly when the two Latin glyphs are rounded separately.
+  assert(loaded.faces.length === 1 && loaded.faces[0][0] === "loaded" && loaded.faces[0][1] === "100 800"
+    && loaded.font.startsWith('"Maple Mono NF CN"') && loaded.weight === "600" && loaded.light < loaded.bold
+    && Math.abs(loaded.chinese - loaded.latin) < .01 && !externalReaderRequests.length,
+    `Expected offline variable Maple Mono and double-width Chinese: ${JSON.stringify(loaded)}`);
+  await close();
+  for (const version of ["original", "rewrite"]) {
+    if (version === "rewrite") {
+      await selectRewrite(version);
+      await waitFor(window, "Boolean(document.querySelector('.reader-rewritten .katex'))");
+    }
+    const result = await evaluate(`(() => {
+      const style = selector => getComputedStyle(document.querySelector(selector));
+      const body = style('.article-body');
+      return body.fontFamily.startsWith('"Maple Mono NF CN"') && body.fontWeight === '600'
+        && style('.reader-article h1').fontFamily === body.fontFamily
+        && Math.abs(parseFloat(body.fontSize) - 17 * 1.05) < .01
+        && !style('.entry-card h2').fontFamily.includes('Maple')
+        && !style('${version === "original" ? ".article-body pre" : ".article-body .katex"}').fontFamily.includes('Maple');
+    })()`);
+    assert(result, `Maple Mono must apply only to reader prose and titles in ${version}.`);
+  }
+  await selectRewrite("original");
+  await open();
+  await change("正文字体", "default");
+  await evaluate("document.querySelector('[aria-label=缩小字号]').click()");
+  await close();
+  assert(await evaluate("getComputedStyle(document.querySelector('.article-body')).fontFamily") === originalFont, "Default prose must be restored.");
+}
+
 async function runChecks() {
   await verifyNavigationPolicy();
   await window.loadFile(renderer);
@@ -913,6 +979,7 @@ async function runChecks() {
     await writeFile(path.join(tmpdir(), `reading-hub-rewrite-${width}.png`), (await window.capturePage()).toPNG());
     await selectRewrite("original");
   }
+  await verifyMapleMono(selectRewrite, originalFont);
   providerListFailure = true;
   for (const [width, height, scale] of [[1024, 768, 1], [1280, 800, 1], [1440, 900, 1.25], [1720, 1000, 1]]) {
     await setViewport(width, height, scale);

@@ -6,6 +6,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Maple Mono NF CN";
+  src: url("./fonts/MapleMono-NF-CN.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+}
+
 /* Keep Latin characters in quotations in the same face as the prose. */
 @font-face {
   font-family: "Reader Kai";
@@ -17,6 +25,7 @@
   --font-ui: -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Helvetica Neue",sans-serif;
   --font-reading: Palatino,"Palatino Linotype","Palatino LT STD","Book Antiqua","Noto Serif SC","Source Han Serif SC","Songti SC",Georgia,serif;
   --font-reading-quote: "Reader Kai",Palatino,"Palatino Linotype","Book Antiqua","Kaiti SC",STKaiti,KaiTi,"Noto Serif SC",serif;
+  --font-maple: "Maple Mono NF CN",var(--font-reading);
   --font-mono: ui-monospace,"SFMono-Regular",Menlo,Consolas,"Liberation Mono","Courier New","Reader Kai","Kaiti SC",monospace;
   --font-panel-title: 700 16px/1.4 var(--font-ui);
   --font-section-title: 700 18px/1.35 var(--font-ui);
@@ -270,11 +279,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .reader-placeholder-mark svg { width: 26px; height: 26px; stroke-width: 1.5; }
 .reader-placeholder h2 { margin: 0 0 5px; color: var(--ink); font: 600 clamp(19px,1.8vw,24px)/1.4 var(--font-ui); letter-spacing: -.025em; }
 .reader-placeholder p:last-child { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
-.reader-view { --reader-base-size: 17px; --reader-line-height: 1.85; --reader-font-scale: 1; display: grid; grid-template-rows: auto minmax(0,1fr); height: 100%; overflow: hidden; background: var(--paper-bright); }
+.reader-view, .settings-font-sample { --reader-base-size: 17px; --reader-line-height: 1.85; --reader-font-scale: 1; }
+.reader-view { display: grid; grid-template-rows: auto minmax(0,1fr); height: 100%; overflow: hidden; background: var(--paper-bright); }
+.reader-view[data-reader-font="maple"] :is(.reader-article, .reader-reference-note),
+.settings-font-sample[data-reader-font="maple"] {
+  --font-reading: var(--font-maple);
+  --font-reading-quote: var(--font-maple);
+}
+.reader-view[data-reader-font="maple"] .article-body :is(pre, code) { font-weight: 400; }
 .reader-heading { min-width: 0; }
 .reader-preference-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--ink-soft); background: var(--paper); font: 400 12px/1.45 var(--font-ui); }
 .reader-preference-status p { flex: 1 1 200px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.reader-view[data-reader-preset="compact"] { --reader-base-size: 16px; --reader-line-height: 1.7; }
+:is(.reader-view, .settings-font-sample)[data-reader-preset="compact"] { --reader-base-size: 16px; --reader-line-height: 1.7; }
 .reader-view[data-reader-preset="compact"] .reader-article { --reader-unit: calc(.9rem * var(--reader-font-scale)); }
 .reader-toolbar { position: relative; z-index: 2; display: grid; min-height: 46px; grid-template-columns: minmax(max-content,1fr) minmax(0,auto) max-content; align-items: center; gap: 6px; padding: 0 clamp(10px,2vw,22px); border-bottom: 1px solid var(--line); background: var(--paper-bright); }
 .reader-toolbar-center { display: grid; min-width: 0; justify-items: center; gap: 3px; }
@@ -288,7 +304,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .reader-language-error { display: block; max-width: min(100%,30em); overflow: hidden; color: var(--danger); font-size: 11px; font-weight: 650; line-height: 1.3; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .reader-workspace { position: relative; min-height: 0; overflow: hidden; }
 .reader-workspace > .reader-scroll { height: 100%; }
-.reader-reference-note { position: fixed; z-index: 25; padding: 12px 16px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; color: var(--ink-soft); background: var(--paper-bright); border: 1px solid var(--line-strong); border-radius: var(--card-radius); box-shadow: 0 8px 24px var(--shadow); font: calc(.92 * var(--reader-base-size) * var(--reader-font-scale))/1.7 var(--font-reading); }
+.reader-reference-note { position: fixed; z-index: 25; padding: 12px 16px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; color: var(--ink-soft); background: var(--paper-bright); border: 1px solid var(--line-strong); border-radius: var(--card-radius); box-shadow: 0 8px 24px var(--shadow); font: var(--reader-font-weight, 400) calc(.92 * var(--reader-base-size) * var(--reader-font-scale))/1.7 var(--font-reading); }
 .reader-reference-note p { margin: 0 0 .7em; }
 .reader-reference-note p:last-child { margin-bottom: 0; }
 .reader-reference-note code { font-family: var(--font-mono); }
@@ -346,7 +362,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .reader-cover, .article-body img { display: block; width: auto; height: auto; max-width: min(100%, 34em); object-fit: contain; }
 .reader-cover { max-height: min(320px,38vh); margin: 0 auto 30px; }
-.article-body { color: var(--ink); font-family: var(--font-reading); line-height: var(--reader-line-height); text-spacing-trim: space-all; overflow-wrap: anywhere; }
+.article-body { color: var(--ink); font-family: var(--font-reading); font-weight: var(--reader-font-weight, 400); line-height: var(--reader-line-height); text-spacing-trim: space-all; overflow-wrap: anywhere; }
 /* The scrollport is the inline-size container. Use the current font, column
    and line height until a block has a measured size. Keep list markers visible. */
 @supports (contain-intrinsic-block-size: auto calc(round(up, 2em / 1em, 1) * 1lh)) {
@@ -375,7 +391,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .article-body picture { display: block; }
 .article-body img { max-height: min(360px,45vh); margin: calc(1.25 * var(--reader-unit)) auto; }
 .article-body figure img { margin: 0 auto calc(.6 * var(--reader-unit)); }
-.article-body figcaption { color: var(--muted); font: calc(.88 * var(--reader-unit))/var(--reader-line-height) var(--font-reading-quote); text-align: center; }
+.article-body figcaption { color: var(--muted); font: var(--reader-font-weight, 400) calc(.88 * var(--reader-unit))/var(--reader-line-height) var(--font-reading-quote); text-align: center; }
 .article-body pre, .ai-code-block { max-width: 100%; overflow: auto; white-space: pre; border: 1px solid var(--code-line); background: var(--code-surface); color: var(--code-ink); font-family: var(--font-mono); tab-size: 4; }
 .article-body pre { padding: var(--reader-unit) calc(1.15 * var(--reader-unit)); font-size: calc(.84 * var(--reader-unit)); line-height: 1.6; }
 .article-body .reader-diagram { max-width: 100%; overflow: auto; }
@@ -546,6 +562,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .settings-content { grid-column: 2; grid-row: 2; min-width: 0; padding: clamp(30px,5vw,72px); overflow: auto; background: var(--paper-bright); }.settings-content > header { width: min(100%,710px); margin: 0 auto calc(2 * var(--panel-gap)); }.settings-content h1 { margin: 0 0 7px; color: var(--ink); font: var(--font-page-title); letter-spacing: -.02em; }.settings-content > header > p:last-child { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .settings-card { display: grid; width: min(100%,710px); gap: var(--panel-padding); margin: 0 auto var(--panel-gap); padding: var(--panel-padding); border: 1px solid var(--line); border-radius: var(--card-radius); background: var(--paper); }.settings-card h2 { margin: 0; color: var(--ink); font: var(--font-section-title); }.settings-card--quiet { color: var(--muted); font-size: 12px; line-height: 1.65; }.settings-card--quiet p { margin: 0; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: var(--panel-padding); padding-top: var(--panel-padding); border-top: 1px solid var(--line); }.settings-row > div:first-child { display: grid; gap: 4px; }.settings-row strong { color: var(--ink-soft); font-size: 13px; }.settings-row span { color: var(--muted); font-size: 12px; line-height: 1.5; }.settings-segmented, .settings-font-controls { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--paper-bright); }.settings-segmented button, .settings-font-controls button { min-width: 34px; min-height: 30px; padding: 5px 8px; border: 0; border-radius: var(--control-radius); background: transparent; color: var(--ink-soft); font-size: 12px; font-weight: 650; }.settings-segmented button.selected { background: var(--selection-surface); color: var(--accent); }.settings-font-controls output { min-width: 37px; color: var(--muted); font-size: 11px; text-align: center; }
+.settings-row select { width: 144px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--paper-bright); color: var(--ink-soft); font-size: var(--control-font-size); }
+.settings-row .settings-font-sample { color: var(--ink); font: var(--reader-font-weight) calc(var(--reader-base-size) * var(--reader-font-scale))/1.5 var(--font-reading); }
 .settings-ai-form { gap: var(--panel-gap); }.settings-ai-form > label { display: grid; gap: 6px; color: var(--ink-soft); font-size: 13px; font-weight: 650; }.settings-ai-form select, .settings-ai-form input { width: 100%; min-width: 0; min-height: 36px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--control-radius); background: var(--paper-bright); color: var(--ink); }.settings-help { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }.settings-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 
 @keyframes reader-spin { to { transform: rotate(360deg); } }

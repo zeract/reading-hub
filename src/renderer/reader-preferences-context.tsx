@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { adjustReaderFontScale, loadReaderPreferences, saveReaderPreferences, type ReaderPreferences, type ReaderPreset } from "./reader-preferences";
 
 function usePreferencesController() {
@@ -9,18 +9,28 @@ function usePreferencesController() {
     try { saveReaderPreferences(current.current); setSaveFailed(false); }
     catch { setSaveFailed(true); }
   }, []);
-  const update = useCallback((change: (value: ReaderPreferences) => ReaderPreferences) => {
-    const next = change(current.current);
-    if (next.preset === current.current.preset && next.fontScale === current.current.fontScale) return;
+  const update = useCallback(<K extends keyof ReaderPreferences>(key: K, value: ReaderPreferences[K]) => {
+    if (current.current[key] === value) return;
+    const next = { ...current.current, [key]: value };
     // Current-session state is authoritative even when persistence is unavailable.
     // Update synchronously so successive controls never lose an earlier change.
     current.current = next;
     setPreferences(next);
     retrySave();
   }, [retrySave]);
-  const setPreset = useCallback((preset: ReaderPreset) => update((value) => ({ ...value, preset })), [update]);
-  const adjustFont = useCallback((amount: number) => update((value) => ({ ...value, fontScale: adjustReaderFontScale(value.fontScale, amount) })), [update]);
-  return { preferences, setPreset, adjustFont, saveFailed, retrySave };
+  const setPreset = useCallback((preset: ReaderPreset) => update("preset", preset), [update]);
+  const setFontFamily = (family: ReaderPreferences["fontFamily"]) => update("fontFamily", family);
+  const setMapleWeight = (weight: ReaderPreferences["mapleWeight"]) => update("mapleWeight", weight);
+  const adjustFont = useCallback((amount: number) => update("fontScale", adjustReaderFontScale(current.current.fontScale, amount)), [update]);
+  const typography = {
+    "data-reader-font": preferences.fontFamily,
+    "data-reader-preset": preferences.preset,
+    style: {
+      "--reader-font-scale": String(preferences.fontScale),
+      "--reader-font-weight": preferences.fontFamily === "maple" ? preferences.mapleWeight : 400
+    } as CSSProperties
+  };
+  return { preferences, typography, setPreset, setFontFamily, setMapleWeight, adjustFont, saveFailed, retrySave };
 }
 
 const PreferencesContext = createContext<ReturnType<typeof usePreferencesController> | undefined>(undefined);

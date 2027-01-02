@@ -2,6 +2,7 @@ import { RewriteSettingsCard } from "./rewrite-settings";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { type AiProviderId, type AiReasoningEffort } from "../shared/types";
 import { AiModelPicker } from "./ai-model-picker";
+import { MAPLE_WEIGHTS, parseMapleWeight, parseReaderFont } from "./reader-preferences";
 import { ReaderPreferenceStatus, useReaderPreferences } from "./reader-preferences-context";
 import { AppIcon } from "./ui-icons";
 import { useAsyncAction } from "./use-async-action";
@@ -13,7 +14,7 @@ type SettingsSection = "reading" | "ai";
 /** Global preferences live in a dedicated view so the article surface stays for reading. */
 export function SettingsView({ onClose, windowFullscreen }: { onClose: () => void; windowFullscreen: boolean }) {
   const [section, setSection] = useState<SettingsSection>("reading");
-  const { preferences, setPreset, adjustFont } = useReaderPreferences();
+  const { preferences, typography, setPreset, setFontFamily, setMapleWeight, adjustFont } = useReaderPreferences();
   const { providers, status: providerState, error: providerError, reload } = useAiProviders({ autoLoad: false });
   const [providerId, setProviderId] = useState<AiProviderId>("codex-cli");
   const [model, setModel] = useState("");
@@ -96,11 +97,26 @@ export function SettingsView({ onClose, windowFullscreen }: { onClose: () => voi
     </aside>
     <section className="settings-content">
       {section === "reading" ? <>
-        <header><p className="eyebrow">阅读</p><h1>阅读体验</h1><p>控制正文的密度与字号，不改变原文内容。</p></header>
+        <header><p className="eyebrow">阅读</p><h1>阅读体验</h1><p>原文与中文改写共用以下排版设置。</p></header>
         <section className="settings-card">
           <h2>正文排版</h2>
           <div className="settings-row"><div><strong>阅读密度</strong><span>阅读模式保留更舒适的行距；紧凑模式用于快速浏览。</span></div><div className="settings-segmented" role="group" aria-label="阅读密度"><button type="button" className={preferences.preset === "compact" ? "selected" : ""} aria-pressed={preferences.preset === "compact"} onClick={() => setPreset("compact")}>紧凑</button><button type="button" className={preferences.preset === "reading" ? "selected" : ""} aria-pressed={preferences.preset === "reading"} onClick={() => setPreset("reading")}>阅读</button></div></div>
-          <div className="settings-row"><div><strong>正文字号</strong><span>当前 {Math.round(preferences.fontScale * 100)}%</span></div><div className="settings-font-controls"><button type="button" aria-label="缩小字号" onClick={() => adjustFont(-0.05)} disabled={preferences.fontScale <= 0.85}>A−</button><output>{Math.round(preferences.fontScale * 100)}%</output><button type="button" aria-label="放大字号" onClick={() => adjustFont(0.05)} disabled={preferences.fontScale >= 1.25}>A+</button></div></div>
+          <label className="settings-row">
+            <strong>正文字体</strong>
+            <select aria-label="正文字体" value={preferences.fontFamily}
+              onChange={event => setFontFamily(parseReaderFont(event.target.value))}>
+              <option value="default">默认（衬线）</option>
+              <option value="maple">Maple Mono</option>
+            </select>
+          </label>
+          {preferences.fontFamily === "maple" && <label className="settings-row">
+            <strong>正文字重</strong>
+            <select aria-label="正文字重" value={preferences.mapleWeight}
+              onChange={event => setMapleWeight(parseMapleWeight(Number(event.target.value)))}>
+              {MAPLE_WEIGHTS.map(([weight, label]) => <option key={weight} value={weight}>{weight} · {label}</option>)}
+            </select>
+          </label>}
+          <div className="settings-row"><div><strong>正文字号</strong><span className="settings-font-sample" {...typography}>阅读示例 Aa 123</span></div><div className="settings-font-controls"><button type="button" aria-label="缩小字号" onClick={() => adjustFont(-0.05)} disabled={preferences.fontScale <= 0.85}>A−</button><output>{Math.round(preferences.fontScale * 100)}%</output><button type="button" aria-label="放大字号" onClick={() => adjustFont(0.05)} disabled={preferences.fontScale >= 1.25}>A+</button></div></div>
           <ReaderPreferenceStatus />
         </section>
         <section className="settings-card settings-card--quiet"><h2>沉浸阅读</h2><p>打开任意文章后，使用阅读栏右上角的 ⛶ 可隐藏来源与文章列表，只保留正文阅读栏。</p></section>

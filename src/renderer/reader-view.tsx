@@ -129,7 +129,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   const [embedded, setEmbedded] = useState(false);
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
-  const { preferences } = useReaderPreferences();
+  const { typography } = useReaderPreferences();
   const [assistantState, setAssistantState] = useState<AssistantPanelState>("closed");
   const [imagePreview, setImagePreview] = useState<ReaderImagePreview>();
   const imagePreviewRelease=useRef<(()=>void)|undefined>(undefined);
@@ -453,7 +453,6 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
     }
   }
 
-  const readerStyle = { "--reader-font-scale": String(preferences.fontScale) } as CSSProperties & Record<"--reader-font-scale", string>;
   const toggleAssistant = () => {
     if (!aiArticle) return;
     setAssistantState((state) => state === "open" ? "minimized" : "open");
@@ -463,7 +462,7 @@ export function ReaderView({ entry, consumeOpen, source, onUpdateEntry, favorite
   const languageVariants = readerLanguageChoices(article?.languageVariants || [], article?.url || entry.url, article?.activeLanguage);
   const hasLanguageVariants = languageVariants.length > 1 || languageVariants.some(item => item.url !== article?.url || item.language !== article?.activeLanguage);
 
-  return <section className={`reader-view reader--${visibleArticle?.renderProfile || "standard"}`} data-reader-preset={preferences.preset} style={readerStyle} aria-label="应用内阅读器">
+  return <section className={`reader-view reader--${visibleArticle?.renderProfile || "standard"}`} {...typography} aria-label="应用内阅读器">
     <div className="reader-heading">
     <header className="reader-toolbar">
       <RewriteVersion state={rewrite} onSelect={(visible)=>{
